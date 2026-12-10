@@ -154,3 +154,121 @@ export function symptomStats(logs, periods) {
   }
   return { counts, phaseTotals, totalDays: logs.length };
 }
+
+// ======================= Turning raw logs into information =======================
+
+/** Which cycle a date belongs to and which day of it (1 = first period day). */
+export function cycleDayOf(date, periods) {
+  for (let i = periods.length - 1; i >= 0; i--) {
+    if (date >= periods[i].start) return { day: diffDays(periods[i].start, date) + 1, index: i };
+  }
+  return null;
+}
+
+/**
+ * Symptom map by cycle day: for each symptom, on what share of logged days
+ * at cycle day N was it present? Answers "when in my cycle does acne show up?"
+ * Returns { days, rows: [{ id, cells: [{ day, hits, logged }] }] }.
+ */
+export function symptomByCycleDay(logs, periods, ids, maxDay = 40) {
+  const logged = Array(maxDay + 1).fill(0);
+  const hits = Object.fromEntries(ids.map((id) => [id, Array(maxDay + 1).fill(0)]));
+  for (const l of logs) {
+    const c = cycleDayOf(l.log_date, periods);
+    if (!c || c.day > maxDay) continue;
+    logged[c.day]++;
+    for (const id of ids) if (l.symptoms?.[id]) hits[id][c.day]++;
+  }
+  let days = maxDay;
+  while (days > 1 && !logged[days]) days--;
+  return {
+    days,
+    rows: ids.map((id) => ({ id, cells: Array.from({ length: days }, (_, i) => ({ day: i + 1, hits: hits[id][i + 1], logged: logged[i + 1] })) })),
+  };
+}
+
+/**
+ * Flare forecasts. For each symptom, look at completed cycles: did it show up
+ * in the 10 days before the next period, or during the period? If it did in at
+ * least half of the cycles (and at least 2), predict it for the coming cycle.
+ */
+export function forecasts(logs, periods, a, today = todayStr()) {
+  if (!a.nextStart || periods.length < 3) return [];
+  const recent = periods.slice(-7);
+  const byDate = Object.fromEntries(logs.map((l) => [l.log_date, l]));
+  const ids = new Set(logs.flatMap((l) => Object.keys(l.symptoms || {})));
+  const out = [];
+  for (const id of ids) {
+    const perDay = Array(11).fill(0); // cycles where it appeared exactly k days before the period
+    let periodHits = 0;
+    for (let i = 1; i < recent.length; i++) {
+      const start = recent[i].start;
+      for (let k = 1; k <= 10; k++) if (byDate[addDays(start, -k)]?.symptoms?.[id]) perDay[k]++;
+      let hit = false;
+      for (let d = recent[i - 1].start; d <= recent[i - 1].end; d = addDays(d, 1)) if (byDate[d]?.symptoms?.[id]) hit = true;
+      if (hit) periodHits++;
+    }
+    const n = recent.length - 1;
+    // Onset = the earliest day-before-period on which it shows up in at least half the cycles.
+    // Requiring consistency stops one random early day from skewing the forecast.
+    let lead = 0;
+    for (let k = 10; k >= 1; k--) if (perDay[k] >= 2 && perDay[k] / n >= 0.5) { lead = k; break; }
+    if (lead) {
+      out.push({ id, kind: 'pre', lead, date: addDays(a.nextStart, -lead), share: Math.max(...perDay.slice(1, lead + 1)) / n });
+    } else if (periodHits >= 2 && periodHits / n >= 0.5) {
+      out.push({ id, kind: 'period', lead: 0, date: a.nextStart, share: periodHits / n });
+    }
+  }
+  return out.filter((f) => f.date >= today || a.late).sort((x, y) => x.date.localeCompare(y.date) || y.share - x.share);
+}
+
+/** Symptoms she logs most in the last 90 days (for "usual symptoms first"). */
+export function usualSymptoms(logs, today = todayStr(), n = 8) {
+  const since = addDays(today, -90), c = {};
+  for (const l of logs) if (l.log_date >= since) for (const [id, v] of Object.entries(l.symptoms || {})) if (v) c[id] = (c[id] || 0) + 1;
+  return Object.entries(c).sort((x, y) => y[1] - x[1]).slice(0, n).map(([id]) => id);
+}
+
+/** This week vs last week. */
+export function weekRecap(logs, today = todayStr()) {
+  const win = (from, to) => logs.filter((l) => l.log_date > from && l.log_date <= to);
+  const sum = (ls) => {
+    const sym = {};
+    ls.forEach((l) => Object.entries(l.symptoms || {}).forEach(([id, v]) => v && (sym[id] = (sym[id] || 0) + 1)));
+    const moods = ls.filter((l) => l.mood).map((l) => l.mood);
+    const sleeps = ls.filter((l) => l.sleep_hours != null).map((l) => +l.sleep_hours);
+    const avg = (xs) => (xs.length ? xs.reduce((p, q) => p + q, 0) / xs.length : null);
+    return { days: ls.length, rough: ls.filter((l) => l.mood && l.mood <= 2).length, sym, mood: avg(moods), sleep: avg(sleeps),
+      exercise: ls.reduce((p, l) => p + (+l.exercise_min || 0), 0) };
+  };
+  return { now: sum(win(addDays(today, -7), today)), prev: sum(win(addDays(today, -14), addDays(today, -7))) };
+}
+
+/**
+ * Rewards for logging (never for symptoms, weight or anything about her body):
+ *   🌹 rose      – every day with something logged
+ *   💐 bouquet   – every 10 roses
+ *   🧸 teddy     – every 7 days in a row
+ *   🌸 blossom   – every cycle logged on at least 80% of its days
+ * Missing a day only resets the streak; nothing collected is ever lost.
+ */
+export function rewards(logs, periods, today = todayStr()) {
+  const dates = [...new Set(logs.map((l) => l.log_date))].filter((d) => d <= today).sort();
+  let teddies = 0, run = 0, best = 0, prev = null;
+  for (const d of dates) {
+    run = prev && diffDays(prev, d) === 1 ? run + 1 : 1;
+    if (run % 7 === 0) teddies++;
+    best = Math.max(best, run); prev = d;
+  }
+  const streak = prev && diffDays(prev, today) <= 1 ? run : 0;
+  const set = new Set(dates);
+  let blossoms = 0;
+  for (const c of findCycles(periods)) {
+    let k = 0;
+    for (let d = c.start; d <= c.end; d = addDays(d, 1)) if (set.has(d)) k++;
+    if (k / c.length >= 0.8) blossoms++;
+  }
+  const roses = dates.length;
+  return { roses, bouquets: Math.floor(roses / 10), teddies, blossoms, streak, best,
+    loggedToday: set.has(today), toTeddy: 7 - (streak % 7), toBouquet: 10 - (roses % 10) };
+}

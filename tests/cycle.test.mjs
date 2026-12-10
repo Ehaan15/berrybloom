@@ -40,3 +40,40 @@ test('phase classification', () => {
   assert.equal(phaseOf('2026-01-27', p), 'pre');
   assert.equal(phaseOf('2026-01-15', p), 'other');
 });
+
+import { symptomByCycleDay, forecasts, usualSymptoms, weekRecap, cycleDayOf } from '../js/cycle.js';
+
+test('cycle day, symptom map and flare forecast', () => {
+  const starts = ['2026-01-01', '2026-01-31', '2026-03-02', '2026-04-01'];
+  const logs = starts.flatMap((s) => period(s, 4));
+  // Acne 3 days before each of the last three periods
+  for (const s of starts.slice(1)) logs.push({ log_date: addDays(s, -3), flow: 'none', symptoms: { acne: 2 } });
+  const p = findPeriods(logs);
+  assert.deepEqual(cycleDayOf('2026-02-02', p), { day: 3, index: 1 });
+  const map = symptomByCycleDay(logs, p, ['acne']);
+  assert.equal(map.rows[0].cells[27].hits, 3);          // day 28 of a 30-day cycle
+  const a = analyse(logs, {}, '2026-04-10');
+  const f = forecasts(logs, p, a, '2026-04-10');
+  assert.equal(f[0].id, 'acne'); assert.equal(f[0].lead, 3); assert.equal(f[0].date, addDays(a.nextStart, -3));
+});
+
+test('usual symptoms and weekly recap', () => {
+  const logs = [{ log_date: '2026-12-08', mood: 2, symptoms: { a: 1, b: 1 } }, { log_date: '2026-12-09', mood: 4, symptoms: { a: 2 } },
+    { log_date: '2026-12-01', mood: 3, symptoms: { b: 1 } }];
+  assert.deepEqual(usualSymptoms(logs, '2026-12-10'), ['a', 'b']);
+  const r = weekRecap(logs, '2026-12-10');
+  assert.equal(r.now.days, 2); assert.equal(r.now.rough, 1); assert.equal(r.prev.days, 1); assert.equal(r.now.sym.a, 2);
+});
+
+import { rewards } from '../js/cycle.js';
+test('rewards: roses, bouquets, teddies, streaks, blossoms', () => {
+  const logs = Array.from({ length: 15 }, (_, i) => ({ log_date: addDays('2026-12-01', i), flow: 'none' }));
+  logs.push({ log_date: '2026-11-20', flow: 'none' });            // an older, separate day
+  const r = rewards(logs, [], '2026-12-15');
+  assert.equal(r.roses, 16); assert.equal(r.bouquets, 1); assert.equal(r.teddies, 2);
+  assert.equal(r.streak, 15); assert.equal(r.toTeddy, 6); assert.equal(r.loggedToday, true);
+  assert.equal(rewards(logs, [], '2026-12-20').streak, 0);        // gap resets the streak…
+  assert.equal(rewards(logs, [], '2026-12-20').teddies, 2);       // …but keeps everything collected
+  const full = [...period('2026-01-01', 5), ...Array.from({ length: 25 }, (_, i) => ({ log_date: addDays('2026-01-06', i), flow: 'none' })), ...period('2026-01-31', 5)];
+  assert.equal(rewards(full, findPeriods(full), '2026-02-05').blossoms, 1);
+});

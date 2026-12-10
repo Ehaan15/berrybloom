@@ -1,6 +1,7 @@
 // Bloom — the screens and what happens when you tap things.
 import { cloudAvailable, inviteOnly, getMode, setMode, makeStore, newId } from './store.js';
-import { analyse, dayStatus, symptomStats, phaseOf, addDays, diffDays, todayStr, BLEED } from './cycle.js';
+import { analyse, dayStatus, symptomStats, phaseOf, addDays, diffDays, todayStr, BLEED,
+  symptomByCycleDay, forecasts, usualSymptoms, weekRecap, findPeriods, rewards } from './cycle.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -21,7 +22,7 @@ let store;
 const S = {
   me: null, owner: null, tab: 'today', date: todayStr(), month: todayStr().slice(0, 7),
   profile: { settings: {} }, symptoms: [], logs: [], meds: [], records: [], shares: [], shared: [],
-  draft: null, dirty: false,
+  draft: null, dirty: false, sheet: null, fullLog: false, allSyms: false, range: '6m',
 };
 const readOnly = () => S.me && S.owner !== S.me.id;
 const settings = () => S.profile.settings || {};
@@ -74,6 +75,8 @@ function render() {
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === S.tab));
   const views = { today: viewToday, calendar: viewCalendar, insights: viewInsights, health: viewHealth, settings: viewSettings };
   $('#view').innerHTML = views[S.tab]();
+  if (S.sheet) $('#sheet').innerHTML = sheetHtml(S.sheet);
+  document.documentElement.dataset.theme = settings().theme || 'rose';
   renderViewing();
 }
 
@@ -85,78 +88,233 @@ function renderViewing() {
 }
 
 // ---------------------------------------------------------------- Today
-function heroCard(a) {
+const symNames = () => Object.fromEntries(S.symptoms.map((s) => [s.id, s.name]));
+
+// Polar maths for drawing the cycle ring as one arc per day.
+const polar = (r, deg) => { const a = ((deg - 90) * Math.PI) / 180; return [130 + r * Math.cos(a), 130 + r * Math.sin(a)]; };
+const arcPath = (r, a0, a1) => {
+  const [x0, y0] = polar(r, a0), [x1, y1] = polar(r, a1);
+  return `M${x0.toFixed(2)} ${y0.toFixed(2)} A${r} ${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+};
+
+function cycleRing(a) {
   const name = S.profile.display_name;
   if (!a.lastStart) {
     return `<div class="card hero"><div class="sub">${name ? `Hi ${esc(name)} 🌸` : 'Welcome 🌸'}</div>
       <div class="big" style="font-size:26px;margin-top:6px">Log your last period to start</div>
-      <div class="tiny">Pick the first day below and set the flow — predictions appear after that.</div></div>`;
+      <div class="tiny">Tap "Flow" below on the first day of your period (use ‹ to go back to past days). Your cycle ring appears after that.</div></div>`;
   }
-  let big, sub;
-  if (a.inPeriod) {
-    big = `Period day ${a.cycleDay}`; sub = `Typical period: ${plural(a.typicalPeriod, 'day')}`;
-  } else if (a.late > 0) {
-    big = `Day ${a.cycleDay}`; sub = `Period is ${plural(a.late, 'day')} later than your typical ${a.typical}-day cycle`;
-  } else {
-    big = `Day ${a.cycleDay}`;
-    sub = a.daysUntil === 0 ? 'Period may start today' : `Period expected in ~${plural(a.daysUntil, 'day')} · ${fmt(a.nextStart)}`;
+  const t = todayStr(), lb = logsByDate();
+  const L = Math.min(100, Math.max(a.typical, a.cycleDay + (a.late ? 2 : 0), a.typicalPeriod + 1));
+  const step = 360 / L, gap = L <= 60 ? 0.9 : 0.3;
+  let segs = '';
+  for (let i = 1; i <= L; i++) {
+    const d = addDays(a.lastStart, i - 1);
+    const log = lb[d];
+    let cls = 'future';
+    if (log && BLEED.has(log.flow)) cls = 'period';
+    else if (log?.flow === 'spotting') cls = 'spot';
+    else if (i > a.typical) cls = 'late';
+    else if (settings().showFertile && d >= a.fertile.start && d <= a.fertile.end) cls = 'fert';
+    else if (i > a.typical - 7) cls = 'pre';
+    if (d < t && !['period', 'spot'].includes(cls)) cls += ' past';
+    const label = `${fmt(d, { weekday: 'short', day: 'numeric', month: 'short' })} · cycle day ${i}`;
+    const what = cls.startsWith('period') ? 'period' : cls.startsWith('spot') ? 'spotting' : cls.startsWith('late') ? 'past your usual cycle length'
+      : cls.startsWith('pre') ? 'the week before your period' : cls.startsWith('fert') ? 'estimated fertile window' : '';
+    const attrs = d <= t ? `data-act="ring-day" data-d="${d}"` : `data-tip="${esc(label)}${what ? ' — ' + what : ''}"`;
+    segs += `<path class="seg ${cls}${d === t ? ' now' : ''}" d="${arcPath(108, (i - 1) * step + gap, i * step - gap)}" ${attrs}
+      style="animation-delay:${(i * 12)}ms"><title>${esc(label)}</title></path>`;
   }
-  const basis = a.basedOn ? `Based on ${plural(a.basedOn, 'cycle')} · usual range ±${a.spread} days`
-    : `Using a ${a.typical}-day default until 2 periods are logged`;
-  const fert = settings().showFertile && a.fertile && !a.inPeriod
-    ? `<div class="tiny">Estimated fertile window: ${fmt(a.fertile.start)} – ${fmt(a.fertile.end)} (less reliable with PCOD)</div>` : '';
-  return `<div class="card hero"><div class="big">${big}</div><div class="sub">${sub}</div><div class="tiny">${basis}</div>${fert}</div>`;
+  const [mx, my] = polar(108, (a.cycleDay - 0.5) * step);
+  let sub;
+  if (a.inPeriod) sub = `Period day ${a.cycleDay}`;
+  else if (a.late) sub = `${plural(a.late, 'day')} later than usual`;
+  else if (a.daysUntil === 0) sub = 'Period may start today';
+  else sub = `Period in ~${plural(a.daysUntil, 'day')}`;
+  return `<div class="card ringcard">
+    <div class="ringwrap"><svg viewBox="0 0 260 260" class="ring" role="img" aria-label="Cycle ring">${segs}
+      <circle cx="${mx}" cy="${my}" r="11" class="marker"/></svg>
+      <div class="ringcenter"><div class="small muted">${name ? esc(name) + "'s cycle" : 'Your cycle'}</div>
+        <div class="ringday">Day ${a.cycleDay}</div><div class="ringsub">${sub}</div>
+        <div class="small muted">${a.late ? `Usual cycle ${a.typical} days` : `Next ~${fmt(a.nextStart)} (±${a.spread})`}</div></div></div>
+    <div class="legend center" style="justify-content:center"><span><i style="background:var(--rose)"></i>Period</span>
+      <span><i style="background:var(--pre)"></i>Week before</span>${a.late ? '<span><i style="background:var(--warn)"></i>Late</span>' : ''}
+      ${settings().showFertile ? '<span><i style="background:var(--fert)"></i>Est. fertile</span>' : ''}</div>
+    <p class="small muted center" style="margin:6px 0 0">Tap a day on the ring to see or edit it · ${a.basedOn ? `based on ${plural(a.basedOn, 'cycle')}` : `using a ${a.typical}-day default for now`}</p>
+  </div>`;
+}
+
+function symptomChips(d) {
+  const active = S.symptoms.filter((s) => s.active);
+  const usual = usualSymptoms(S.logs).filter((id) => active.some((s) => s.id === id));
+  const chip = (s) => {
+    const v = d.symptoms[s.id] || 0;
+    return `<button class="chip ${v ? 'sev' + v : ''}" data-act="sym" data-id="${s.id}" aria-label="${esc(s.name)} ${SEV[v]}">
+      ${esc(s.name)}${v ? ` <span class="dots">${'●'.repeat(v)}</span>` : ''}</button>`;
+  };
+  if (!S.allSyms && usual.length >= 3) {
+    const shown = active.filter((s) => usual.includes(s.id) || d.symptoms[s.id]);
+    shown.sort((x, y) => (usual.indexOf(x.id) + 1 || 99) - (usual.indexOf(y.id) + 1 || 99));
+    return `<h3>Your usual symptoms</h3><div class="chips">${shown.map(chip).join('')}</div>
+      <button class="btn ghost sm" data-act="all-syms" style="margin-top:6px">+ Show all ${active.length} symptoms</button>`;
+  }
+  const byCat = {};
+  active.forEach((s) => (byCat[s.category] ||= []).push(s));
+  return Object.entries(byCat).map(([cat, list]) => `<h3>${esc(cat)}</h3><div class="chips">${list.map(chip).join('')}</div>`).join('')
+    + (usual.length >= 3 ? `<button class="btn ghost sm" data-act="all-syms" style="margin-top:6px">Show only my usual symptoms</button>` : '')
+    || '<p class="muted small">No symptoms in your list — add some in Settings.</p>';
+}
+
+const scaleHtml = (d, key, items) => `<div class="scale">${items.map(([e, l], i) =>
+  `<button class="chip ${d[key] === i + 1 ? 'on' : ''}" data-act="scale" data-k="${key}" data-v="${i + 1}">${e}<small>${l}</small></button>`).join('')}</div>`;
+
+// Small bottom panels for quick logging.
+function sheetHtml(kind) {
+  const d = S.draft, day = S.date === todayStr() ? 'today' : fmtLong(S.date);
+  const foot = `<button class="btn primary block" data-act="sheet-save" style="margin-top:14px">Save</button>
+    <button class="btn ghost block" data-act="sheet-cancel">Cancel</button>`;
+  if (kind === 'flow') return `<h2>Flow ${day}</h2><div class="chips">${FLOWS.map(([v, l]) =>
+    `<button class="chip big ${d.flow === v ? 'on' : ''}" data-act="flow" data-v="${v}">${l}</button>`).join('')}</div>
+    <p class="small muted">Light, medium or heavy counts as a period day. Spotting is tracked but doesn't start a period.</p>${foot}`;
+  if (kind === 'mood') return `<h2>Mood & energy ${day}</h2><h3>Mood</h3>${scaleHtml(d, 'mood', MOODS)}<h3>Energy</h3>${scaleHtml(d, 'energy', ENERGY)}
+    <label class="field">Sleep last night (hours)<input type="number" inputmode="decimal" step="0.5" min="0" max="24" data-field="sleep_hours" value="${d.sleep_hours ?? ''}"></label>${foot}`;
+  if (kind === 'sym') return `<h2>Symptoms ${day}</h2><p class="small muted" style="margin:0">Tap once for mild, twice moderate, three times severe, four to clear.</p>${symptomChips(d)}${foot}`;
+  if (kind === 'bad') return `<h2>Rough day? 💗</h2><p class="muted">This logs a low mood for ${day} so it shows up in your patterns. Add anything you want to remember.</p>
+    <label class="field">What's going on (optional)<textarea id="badNote" placeholder="e.g. bad cramps, no energy, stressed about exams"></textarea></label>
+    <button class="btn primary block" data-act="bad-save">Log rough day</button><button class="btn ghost block" data-act="sheet-cancel">Cancel</button>`;
+  return '';
+}
+
+function loggedSummary(d) {
+  const n = symNames(), bits = [];
+  if (d.flow && d.flow !== 'none') bits.push(`🩸 ${FLOWS.find((f) => f[0] === d.flow)[1]}`);
+  if (d.mood) bits.push(`${MOODS[d.mood - 1][0]} ${MOODS[d.mood - 1][1]}`);
+  if (d.energy) bits.push(`${ENERGY[d.energy - 1][0]} ${ENERGY[d.energy - 1][1]} energy`);
+  Object.entries(d.symptoms).filter(([, v]) => v).forEach(([id, v]) => n[id] && bits.push(`${esc(n[id])} ${'●'.repeat(v)}`));
+  if (d.sleep_hours != null) bits.push(`😴 ${d.sleep_hours}h`);
+  if (d.weight_kg != null) bits.push(`⚖️ ${(+d.weight_kg).toFixed(1)} kg`);
+  if (d.exercise_min) bits.push(`🏃 ${d.exercise_min} min`);
+  if (d.meds_taken.length) bits.push(`💊 ${d.meds_taken.length} taken`);
+  return bits;
+}
+
+function forecastCard(a) {
+  const fs = forecasts(S.logs, a.periods, a).slice(0, 3), n = symNames();
+  if (!fs.length) return '';
+  return `<div class="card"><h2>🔮 Heads-up</h2>${fs.filter((f) => n[f.id]).map((f) => {
+    const when = f.kind === 'pre' ? `usually starts ~${plural(f.lead, 'day')} before your period` : 'usually comes with your period';
+    return `<div class="fc"><div><b>${esc(n[f.id])}</b> ${when}</div>
+      <div class="small muted">Expected around ${fmt(f.date)} · seen in ${Math.round(f.share * 100)}% of recent cycles</div></div>`;
+  }).join('')}</div>`;
+}
+
+function recapCard() {
+  const r = weekRecap(S.logs), n = symNames();
+  if (!r.now.days) return '';
+  const arrow = (now, prev, goodUp) => (prev == null || now == null || Math.abs(now - prev) < 0.05 ? ''
+    : `<span class="${(now > prev) === goodUp ? 'up' : 'down'}">${now > prev ? '▲' : '▼'}</span>`);
+  const top = Object.entries(r.now.sym).sort((x, y) => y[1] - x[1]).slice(0, 3).filter(([id]) => n[id]);
+  return `<div class="card"><h2>📅 This week</h2><div class="stats four">
+    <div class="stat"><b>${r.now.days}/7</b><span>days logged</span></div>
+    <div class="stat"><b>${r.now.rough}</b><span>rough days ${arrow(r.now.rough, r.prev.days ? r.prev.rough : null, false)}</span></div>
+    <div class="stat"><b>${r.now.sleep != null ? r.now.sleep.toFixed(1) + 'h' : '–'}</b><span>avg sleep ${arrow(r.now.sleep, r.prev.sleep, true)}</span></div>
+    <div class="stat"><b>${r.now.exercise}</b><span>active min</span></div></div>
+    ${top.length ? `<p class="small" style="margin:10px 0 0">${top.map(([id, c]) => {
+      const p = r.prev.sym[id] || 0;
+      return `<b>${esc(n[id])}</b> ${plural(c, 'day')}${r.prev.days ? ` <span class="muted">(${p === c ? 'same as' : p > c ? 'down from' : 'up from'} ${p} last week)</span>` : ''}`;
+    }).join(' · ')}</p>` : ''}</div>`;
+}
+
+// ------------------------------------------------------------ Rewards
+const myRewards = () => rewards(S.logs, findPeriods(S.logs));
+const REWARD_INFO = [
+  ['roses', '🌹', 'Roses', 'One for every day you log anything.'],
+  ['bouquets', '💐', 'Bouquets', 'One for every 10 roses.'],
+  ['teddies', '🧸', 'Teddy bears', 'One for every 7 days logged in a row.'],
+  ['blossoms', '🌸', 'Blossoms', 'One for every cycle logged on at least 80% of its days.'],
+];
+
+function gardenCard() {
+  const r = myRewards(), ro = readOnly();
+  const status = r.loggedToday ? "Today's rose collected 🌹" : ro ? 'Nothing logged yet today' : 'Log anything today to collect a rose';
+  const streak = r.streak ? `🔥 ${plural(r.streak, 'day')} in a row · ${plural(r.toTeddy, 'more day')} to a teddy bear` : 'Log on 7 days in a row to earn a teddy bear';
+  return `<div class="card garden tap-card" data-act="collection" role="button">
+    <div class="row spread"><h2 style="margin:0">${ro ? 'Her garden' : 'My garden'}</h2><span class="small muted">See all ›</span></div>
+    <div class="gcounts">${REWARD_INFO.map(([k, e, l]) => `<div><span class="ge">${e}</span><b>${r[k]}</b><small>${l}</small></div>`).join('')}</div>
+    <p class="small" style="margin:8px 0 0"><b>${status}</b><br><span class="muted">${streak}</span></p></div>`;
+}
+
+function collectionHtml() {
+  const r = myRewards();
+  const bar = (done, total) => `<div class="bar"><i style="width:${Math.round((done / total) * 100)}%"></i></div>`;
+  const shown = Math.min(r.roses, 60);
+  return `<h2>${readOnly() ? 'Her' : 'My'} collection</h2>
+    <div class="rosebed">${'🌹'.repeat(shown)}${r.roses > shown ? `<span class="small muted"> +${r.roses - shown}</span>` : ''}${r.roses ? '' : '<span class="muted small">Your first rose is one log away.</span>'}</div>
+    ${r.bouquets + r.teddies + r.blossoms ? `<div class="rosebed big">${[['💐', r.bouquets], ['🧸', r.teddies], ['🌸', r.blossoms]].map(([e, k]) =>
+      e.repeat(Math.min(k, 24)) + (k > 24 ? `<span class="small muted"> +${k - 24} </span>` : '')).join('')}</div>` : ''}
+    ${REWARD_INFO.map(([k, e, l, how]) => `<div class="item"><div><div class="t1">${e} ${l}: ${r[k]}</div><div class="t2">${how}</div></div></div>`).join('')}
+    <h3>Next up</h3>
+    <p class="small" style="margin:4px 0">💐 Bouquet: ${plural(r.toBouquet, 'more rose')}</p>${bar(10 - r.toBouquet, 10)}
+    <p class="small" style="margin:10px 0 4px">🧸 Teddy bear: ${plural(r.toTeddy, 'more day')} in a row</p>${bar(7 - r.toTeddy, 7)}
+    <p class="small muted" style="margin-top:12px">Longest streak: ${plural(r.best, 'day')}. Missed a day? The streak restarts, but you keep everything you've collected. 💗</p>
+    <button class="btn block" data-act="close">Close</button>`;
+}
+
+// Big pop-up when a log earns something new.
+function celebrate(before, after) {
+  const won = after.teddies > before.teddies ? ['🧸', 'Teddy bear earned!', '7 days in a row. Proud of you.']
+    : after.blossoms > before.blossoms ? ['🌸', 'Blossom earned!', 'A whole cycle logged.']
+    : after.bouquets > before.bouquets ? ['💐', 'Bouquet earned!', `${after.roses} roses collected.`]
+    : after.roses > before.roses ? ['🌹', 'Rose collected', after.streak > 1 ? `${after.streak} days in a row` : 'See you tomorrow'] : null;
+  if (!won) return false;
+  const c = $('#celebrate');
+  c.innerHTML = `<div class="cbox ${won[0] === '🌹' ? '' : 'big'}"><div class="cemoji">${won[0]}</div><b>${won[1]}</b><span>${won[2]}</span></div>`;
+  c.hidden = false;
+  clearTimeout(celebrate.t); celebrate.t = setTimeout(() => (c.hidden = true), won[0] === '🌹' ? 1500 : 2600);
+  return true;
 }
 
 function viewToday() {
   const a = analyse(S.logs, settings());
   const d = S.draft, t = todayStr(), ro = readOnly();
-  const flags = a.flags.length
-    ? `<div class="card"><div class="row spread"><h2 style="margin:0">Worth noting</h2>
+  const bits = loggedSummary(d);
+  const quick = ro ? '' : `<div class="quick">
+    <button data-act="sheet" data-k="flow"><span>🩸</span>Flow</button>
+    <button data-act="sheet" data-k="mood"><span>🙂</span>Mood</button>
+    <button data-act="sheet" data-k="sym"><span>✨</span>Symptoms</button>
+    <button data-act="sheet" data-k="bad"><span>😣</span>Rough day</button></div>`;
+  const flags = a.flags.length ? `<div class="card"><div class="row spread"><h2 style="margin:0">Worth noting</h2>
        <button class="btn ghost sm" data-tab="insights">See insights</button></div>
        ${a.flags.slice(0, 2).map((f) => `<div class="flag ${f.level}">${esc(f.text)}</div>`).join('')}</div>` : '';
-  const quick = !ro && !a.inPeriod && S.date === t && !BLEED.has(d.flow)
-    ? `<button class="btn primary block" data-act="quick-period">🩸 My period started today</button>` : '';
-
-  const byCat = {};
-  S.symptoms.filter((s) => s.active).forEach((s) => (byCat[s.category] ||= []).push(s));
-  const symHtml = Object.entries(byCat).map(([cat, list]) => `<h3>${esc(cat)}</h3><div class="chips">${list.map((s) => {
-    const v = d.symptoms[s.id] || 0;
-    return `<button class="chip ${v ? 'sev' + v : ''}" data-act="sym" data-id="${s.id}" aria-label="${esc(s.name)} ${SEV[v]}">
-      ${esc(s.name)}${v ? ` <span class="dots">${'●'.repeat(v)}</span>` : ''}</button>`;
-  }).join('')}</div>`).join('');
-
-  const scale = (key, items) => `<div class="scale">${items.map(([e, l], i) =>
-    `<button class="chip ${d[key] === i + 1 ? 'on' : ''}" data-act="scale" data-k="${key}" data-v="${i + 1}">${e}<small>${l}</small></button>`).join('')}</div>`;
   const activeMeds = S.meds.filter((m) => m.active);
+  const full = !S.fullLog ? '' : `<fieldset ${ro ? 'disabled' : ''}>
+    <h3>Flow</h3><div class="chips">${FLOWS.map(([v, l]) => `<button class="chip ${d.flow === v ? 'on' : ''}" data-act="flow" data-v="${v}">${l}</button>`).join('')}</div>
+    ${symptomChips(d)}
+    <h3>Mood</h3>${scaleHtml(d, 'mood', MOODS)}<h3>Energy</h3>${scaleHtml(d, 'energy', ENERGY)}
+    <h3>Lifestyle</h3><div class="grid3">
+      <label class="field">Sleep (hrs)<input type="number" inputmode="decimal" step="0.5" min="0" max="24" data-field="sleep_hours" value="${d.sleep_hours ?? ''}"></label>
+      <label class="field">Weight (kg)<input type="number" inputmode="decimal" step="0.1" min="0" data-field="weight_kg" value="${d.weight_kg ?? ''}"></label>
+      <label class="field">Exercise (min)<input type="number" inputmode="numeric" min="0" data-field="exercise_min" value="${d.exercise_min ?? ''}"></label></div>
+    ${activeMeds.length ? `<h3>Medicines taken</h3><div class="chips">${activeMeds.map((m) =>
+      `<button class="chip ${d.meds_taken.includes(m.id) ? 'on' : ''}" data-act="med" data-id="${m.id}">${d.meds_taken.includes(m.id) ? '✓ ' : ''}${esc(m.name)}</button>`).join('')}</div>` : ''}
+    <label class="field">Notes<textarea data-field="notes" placeholder="Diet, cravings, how you felt, anything else…">${esc(d.notes)}</textarea></label></fieldset>
+    ${ro ? '' : `<button class="btn primary block" data-act="save-log">Save</button>
+      ${logsByDate()[S.date] ? `<button class="btn ghost block" data-act="clear-log">Clear this day</button>` : ''}`}`;
 
-  return `${heroCard(a)}${quick}${flags}
+  return `${cycleRing(a)}${S.date === t ? quick : ''}
   <div class="card">
     <div class="datebar">
       <button class="iconbtn" data-act="date" data-n="-1" aria-label="Previous day">‹</button>
       <div class="label">${S.date === t ? 'Today' : fmtLong(S.date)}${S.date === t ? `<div class="small muted">${fmtLong(t)}</div>` : `<div><button class="btn ghost sm" data-act="date-today">Back to today</button></div>`}</div>
       <button class="iconbtn" data-act="date" data-n="1" ${S.date >= t ? 'disabled' : ''} aria-label="Next day">›</button>
     </div>
-    <fieldset ${ro ? 'disabled' : ''}>
-    <h3>Flow</h3>
-    <div class="chips">${FLOWS.map(([v, l]) => `<button class="chip ${d.flow === v ? 'on' : ''}" data-act="flow" data-v="${v}">${l}</button>`).join('')}</div>
-    <p class="small muted" style="margin:10px 0 0">Symptoms: tap once for mild, twice for moderate, three times for severe, four to clear.</p>
-    ${symHtml || '<p class="muted small">No symptoms in your list — add some in Settings.</p>'}
-    <h3>Mood</h3>${scale('mood', MOODS)}
-    <h3>Energy</h3>${scale('energy', ENERGY)}
-    <h3>Lifestyle</h3>
-    <div class="grid3">
-      <label class="field">Sleep (hrs)<input type="number" inputmode="decimal" step="0.5" min="0" max="24" data-field="sleep_hours" value="${d.sleep_hours ?? ''}"></label>
-      <label class="field">Weight (kg)<input type="number" inputmode="decimal" step="0.1" min="0" data-field="weight_kg" value="${d.weight_kg ?? ''}"></label>
-      <label class="field">Exercise (min)<input type="number" inputmode="numeric" min="0" data-field="exercise_min" value="${d.exercise_min ?? ''}"></label>
-    </div>
-    ${activeMeds.length ? `<h3>Medicines taken</h3><div class="chips">${activeMeds.map((m) =>
-      `<button class="chip ${d.meds_taken.includes(m.id) ? 'on' : ''}" data-act="med" data-id="${m.id}">${d.meds_taken.includes(m.id) ? '✓ ' : ''}${esc(m.name)}</button>`).join('')}</div>` : ''}
-    <label class="field">Notes<textarea data-field="notes" placeholder="Diet, cravings, how you felt, anything else…">${esc(d.notes)}</textarea></label>
-    </fieldset>
-    ${ro ? '' : `<button class="btn primary block" data-act="save-log">Save ${S.date === t ? "today's" : 'this day\'s'} log</button>
-      ${logsByDate()[S.date] ? `<button class="btn ghost block" data-act="clear-log">Clear this day</button>` : ''}`}
-  </div>`;
+    ${S.date !== t && !ro ? `<div style="margin-top:10px">${quick}</div>` : ''}
+    <div class="chips" style="margin-top:10px">${bits.length ? bits.map((b) => `<span class="tag">${b}</span>`).join('') : '<span class="muted small">Nothing logged for this day yet.</span>'}</div>
+    ${d.notes ? `<p class="small muted" style="margin:8px 0 0">📝 ${esc(d.notes)}</p>` : ''}
+    <button class="btn ${S.fullLog ? 'ghost' : ''} block" data-act="toggle-full" style="margin-top:10px">${S.fullLog ? 'Hide full log' : ro ? 'Show full log' : 'Full log (weight, exercise, medicines, notes)'}</button>
+    ${full}
+  </div>
+  ${gardenCard()}${forecastCard(a)}${recapCard()}${flags}`;
 }
 
 // ------------------------------------------------------------- Calendar
@@ -198,43 +356,109 @@ function viewCalendar() {
 }
 
 // ------------------------------------------------------------- Insights
+// Every chart mark carries data-tip: tapping it shows the details in the
+// info bar at the bottom of the screen (phones have no hover).
+const RANGES = [['3m', '3 months', 91], ['6m', '6 months', 183], ['1y', '1 year', 365], ['all', 'All', 100000]];
+const rangeSince = () => addDays(todayStr(), -RANGES.find((r) => r[0] === S.range)[2]);
+
 function cycleChart(cycles) {
-  const cs = cycles.slice(-12);
-  if (!cs.length) return '<p class="muted small">Needs at least 2 logged periods.</p>';
+  const cs = cycles.filter((c) => c.start >= rangeSince()).slice(-12);
+  if (!cs.length) return '<p class="muted small">Needs at least 2 logged periods in this time range.</p>';
+  const n = symNames(), lb = logsByDate();
   const W = 320, H = 150, pad = 18, max = Math.max(45, ...cs.map((c) => c.length + 5));
-  const bw = (W - pad) / cs.length;
-  const y = (v) => H - 18 - (v / max) * (H - 36);
-  const ref = (v, l) => `<line x1="${pad}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="currentColor" stroke-dasharray="3 3" opacity=".3"/>
-    <text x="0" y="${y(v) + 3}">${l}</text>`;
+  const bw = (W - pad) / cs.length, y = (v) => H - 18 - (v / max) * (H - 36);
+  const ref = (v) => `<line x1="${pad}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="currentColor" stroke-dasharray="3 3" opacity=".3"/><text x="0" y="${y(v) + 3}">${v}</text>`;
   const bars = cs.map((c, i) => {
-    const x = pad + i * bw + bw * 0.18, w = bw * 0.64, h = H - 18 - y(c.length);
-    const odd = c.length > 35 || c.length < 21;
-    return `<rect x="${x}" y="${y(c.length)}" width="${w}" height="${h}" rx="3" fill="${odd ? 'var(--warn)' : 'var(--rose)'}"/>
+    const x = pad + i * bw + bw * 0.18, w = bw * 0.64, odd = c.length > 35 || c.length < 21;
+    const sym = {};
+    for (let d = c.start; d <= c.end; d = addDays(d, 1)) Object.entries(lb[d]?.symptoms || {}).forEach(([id, v]) => v && (sym[id] = (sym[id] || 0) + 1));
+    const top = Object.entries(sym).sort((p, q) => q[1] - p[1]).slice(0, 3).map(([id, k]) => `${n[id] || '?'} (${k}d)`).join(', ');
+    const tip = `${fmt(c.start)} – ${fmt(c.end)}: ${c.length}-day cycle, ${c.periodLength}-day period${odd ? ' · outside the usual 21–35' : ''}${top ? ` · Top symptoms: ${top}` : ''}`;
+    return `<g class="tap" data-tip="${esc(tip)}"><rect x="${pad + i * bw}" y="0" width="${bw}" height="${H}" fill="transparent"/>
+      <rect class="grow-bar" x="${x}" y="${y(c.length)}" width="${w}" height="${H - 18 - y(c.length)}" rx="3" fill="${odd ? 'var(--warn)' : 'var(--rose)'}"/>
       <text x="${x + w / 2}" y="${y(c.length) - 3}" text-anchor="middle">${c.length}</text>
-      <text x="${x + w / 2}" y="${H - 4}" text-anchor="middle">${fmt(c.start, { month: 'short' })}</text>`;
+      <text x="${x + w / 2}" y="${H - 4}" text-anchor="middle">${fmt(c.start, { month: 'short' })}</text></g>`;
   }).join('');
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Cycle lengths">${ref(21, 21)}${ref(35, 35)}${bars}</svg>
-    <p class="small muted">Dashed lines mark 21 and 35 days, the usual range. Orange bars fall outside it.</p>`;
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Cycle lengths">${ref(21)}${ref(35)}${bars}</svg>
+    <p class="small muted">Tap a bar for details. Dashed lines mark 21 and 35 days; orange bars fall outside that range.</p>`;
 }
 
-function lineChart(points, unit) {
-  if (points.length < 2) return '<p class="muted small">Log weight on at least 2 days to see a trend.</p>';
+// Heatmap: rows = symptoms, columns = day of cycle. Darker = happens more often on that day.
+function symptomMap(logs, a) {
+  const n = symNames();
+  const counts = {};
+  logs.forEach((l) => Object.entries(l.symptoms || {}).forEach(([id, v]) => v && n[id] && (counts[id] = (counts[id] || 0) + 1)));
+  const ids = Object.entries(counts).sort((p, q) => q[1] - p[1]).slice(0, 7).map(([id]) => id);
+  if (!ids.length || a.periods.length < 2) return '<p class="muted small">Log symptoms across at least one full cycle to see when they happen.</p>';
+  const m = symptomByCycleDay(logs, a.periods, ids, 45);
+  const W = 320, lab = 92, rowH = 22, cw = (W - lab) / m.days, H = ids.length * rowH + 22;
+  let cells = `<rect x="${lab}" y="0" width="${cw * Math.min(a.typicalPeriod, m.days)}" height="${ids.length * rowH}" fill="var(--rose)" opacity=".08"/>`;
+  m.rows.forEach((r, ri) => {
+    const name = n[r.id];
+    cells += `<text x="0" y="${ri * rowH + 15}" class="rowlab">${esc(name.length > 15 ? name.slice(0, 14) + '…' : name)}</text>`;
+    r.cells.forEach((c) => {
+      const share = c.logged ? c.hits / c.logged : 0;
+      cells += `<rect class="tap" x="${lab + (c.day - 1) * cw + 0.5}" y="${ri * rowH + 2}" width="${Math.max(1, cw - 1)}" height="${rowH - 4}" rx="2"
+        fill="var(--rose)" fill-opacity="${c.hits ? (0.15 + 0.85 * share).toFixed(2) : 0.04}"
+        data-tip="${esc(`${name} · cycle day ${c.day}: on ${c.hits} of ${plural(c.logged, 'logged day')}${c.logged ? ` (${Math.round(share * 100)}%)` : ''}`)}"/>`;
+    });
+  });
+  for (let d = 1; d <= m.days; d += 7) cells += `<text x="${lab + (d - 0.5) * cw}" y="${H - 6}" text-anchor="middle">${d}</text>`;
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Symptoms by cycle day">${cells}</svg>
+    <p class="small muted">Each row is a symptom, each column a day of the cycle (day 1 = first period day). Darker = more often. The tinted strip is your usual period. Tap a square for the numbers.</p>`;
+}
+
+// Mood & energy over time, with period days shaded behind.
+function moodChart(logs) {
+  const pts = logs.filter((l) => l.mood || l.energy).slice(-90);
+  if (pts.length < 3) return '<p class="muted small">Log mood or energy on a few days to see the timeline.</p>';
+  const W = 320, H = 140, t0 = pts[0].log_date, span = Math.max(1, diffDays(t0, pts[pts.length - 1].log_date));
+  const x = (d) => 10 + (diffDays(t0, d) / span) * (W - 20), y = (v) => 10 + (1 - (v - 1) / 4) * (H - 34);
+  const dayW = Math.max(2, (W - 20) / span);
+  let g = logs.filter((l) => BLEED.has(l.flow) && l.log_date >= t0).map((l) =>
+    `<rect x="${x(l.log_date) - dayW / 2}" y="6" width="${dayW}" height="${H - 26}" fill="var(--rose)" opacity=".12"/>`).join('');
+  for (const v of [1, 3, 5]) g += `<line x1="10" x2="${W - 10}" y1="${y(v)}" y2="${y(v)}" stroke="currentColor" opacity=".12"/>`;
+  // Lines show a 7-day rolling average so the trend is readable; tap any day for its exact values.
+  const line = (k, color) => {
+    const p = pts.filter((l) => l[k]);
+    const sm = p.map((l) => {
+      const win = p.filter((q) => diffDays(q.log_date, l.log_date) >= 0 && diffDays(q.log_date, l.log_date) < 7);
+      return [l.log_date, win.reduce((x, q) => x + q[k], 0) / win.length];
+    });
+    return `<polyline points="${sm.map(([d, v]) => `${x(d).toFixed(1)},${y(v).toFixed(1)}`).join(' ')}" fill="none" stroke="${color}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" class="draw"/>`;
+  };
+  g += line('energy', 'var(--teal)') + line('mood', 'var(--rose)');
+  g += pts.map((l) => {
+    const tip = `${fmt(l.log_date, { weekday: 'short', day: 'numeric', month: 'short' })}: ${l.mood ? 'mood ' + MOODS[l.mood - 1][1] : ''}${l.mood && l.energy ? ', ' : ''}${l.energy ? 'energy ' + ENERGY[l.energy - 1][1] : ''}${l.sleep_hours != null ? `, slept ${l.sleep_hours}h` : ''}${BLEED.has(l.flow) ? ' · period day' : ''}`;
+    return `<rect class="tap" x="${x(l.log_date) - dayW / 2}" y="0" width="${Math.max(dayW, 6)}" height="${H - 20}" fill="transparent" data-tip="${esc(tip)}"/>
+      ${l.mood ? `<circle cx="${x(l.log_date)}" cy="${y(l.mood)}" r="1.6" fill="var(--rose)" opacity=".35" pointer-events="none"/>` : ''}`;
+  }).join('');
+  g += `<text x="10" y="${H - 4}">${fmt(t0)}</text><text x="${W - 10}" y="${H - 4}" text-anchor="end">${fmt(pts[pts.length - 1].log_date)}</text>`;
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Mood and energy timeline">${g}</svg>
+    <div class="legend"><span><i style="background:var(--rose)"></i>Mood (7-day avg)</span><span><i style="background:var(--teal)"></i>Energy (7-day avg)</span>
+    <span><i style="background:var(--rose);opacity:.25"></i>Period days</span></div>`;
+}
+
+function trendChart(points, unit, color) {
+  if (points.length < 2) return `<p class="muted small">Log this on at least 2 days to see a trend.</p>`;
   const W = 320, H = 110, vals = points.map((p) => p.v);
-  const lo = Math.min(...vals) - 1, hi = Math.max(...vals) + 1;
+  const lo = Math.min(...vals) - 0.5, hi = Math.max(...vals) + 0.5;
   const t0 = points[0].d, span = Math.max(1, diffDays(t0, points[points.length - 1].d));
-  const xy = points.map((p) => `${8 + (diffDays(t0, p.d) / span) * (W - 16)},${8 + (1 - (p.v - lo) / (hi - lo)) * (H - 28)}`);
+  const X = (d) => 8 + (diffDays(t0, d) / span) * (W - 16), Y = (v) => 8 + (1 - (v - lo) / (hi - lo)) * (H - 28);
   const ch = vals[vals.length - 1] - vals[0];
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Weight trend">
-    <polyline points="${xy.join(' ')}" fill="none" stroke="var(--rose)" stroke-width="2.2" stroke-linejoin="round"/>
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" width="100%" role="img">
+    <polyline class="draw" points="${points.map((p) => `${X(p.d).toFixed(1)},${Y(p.v).toFixed(1)}`).join(' ')}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round"/>
+    ${points.map((p) => `<circle class="tap" cx="${X(p.d)}" cy="${Y(p.v)}" r="7" fill="transparent" data-tip="${fmt(p.d, { weekday: 'short', day: 'numeric', month: 'short' })}: ${p.v} ${unit}"/>
+      <circle cx="${X(p.d)}" cy="${Y(p.v)}" r="2.2" fill="${color}" pointer-events="none"/>`).join('')}
     <text x="8" y="${H - 4}">${fmt(t0)}</text><text x="${W - 8}" y="${H - 4}" text-anchor="end">${fmt(points[points.length - 1].d)}</text></svg>
-    <p class="small muted">Latest ${vals[vals.length - 1].toFixed(1)} ${unit} · ${ch > 0 ? '+' : ''}${ch.toFixed(1)} ${unit} since ${fmt(t0)}</p>`;
+    <p class="small muted">Latest ${vals[vals.length - 1]} ${unit} · ${ch > 0 ? '+' : ''}${ch.toFixed(1)} ${unit} over this period. Tap a point for the date.</p>`;
 }
 
 function viewInsights() {
   const a = analyse(S.logs, settings());
-  const st = symptomStats(S.logs, a.periods);
-  const symName = Object.fromEntries(S.symptoms.map((s) => [s.id, s.name]));
-  const top = Object.entries(st.counts).filter(([id]) => symName[id]).sort((x, y) => y[1].days - x[1].days).slice(0, 10);
+  const since = rangeSince(), logs = S.logs.filter((l) => l.log_date >= since);
+  const st = symptomStats(logs, a.periods), n = symNames();
+  const top = Object.entries(st.counts).filter(([id]) => n[id]).sort((x, y) => y[1].days - x[1].days).slice(0, 8);
   const symHtml = top.length ? top.map(([id, c]) => {
     const pct = Math.round((c.days / st.totalDays) * 100);
     const rate = (ph) => (st.phaseTotals[ph] ? c[ph] / st.phaseTotals[ph] : 0);
@@ -243,38 +467,45 @@ function viewInsights() {
       if (rate('pre') > 1.5 * rate('other') && rate('pre') >= rate('period')) hint = 'more common in the week before a period';
       else if (rate('period') > 1.5 * rate('other')) hint = 'more common during periods';
     }
-    return `<div class="symrow"><div class="row spread"><span>${esc(symName[id])}</span>
-      <span class="small muted">${plural(c.days, 'day')} · avg ${SEV[Math.round(c.sevSum / c.days)]}</span></div>
+    return `<div class="symrow tap" data-tip="${esc(`${n[id]}: ${c.days} of ${st.totalDays} logged days (${pct}%) · during periods ${c.period}, week before ${c.pre}, other days ${c.other}`)}">
+      <div class="row spread"><span>${esc(n[id])}</span><span class="small muted">${pct}% of days · usually ${SEV[Math.round(c.sevSum / c.days)]}</span></div>
       <div class="bar"><i style="width:${pct}%"></i></div>${hint ? `<div class="small muted">${hint}</div>` : ''}</div>`;
   }).join('') : '<p class="muted small">Log symptoms for a few days to see patterns.</p>';
 
   const avgBy = (k) => {
     const out = {};
     for (const ph of ['period', 'pre', 'other']) {
-      const v = S.logs.filter((l) => l[k] != null && phaseOf(l.log_date, a.periods) === ph).map((l) => +l[k]);
-      out[ph] = v.length ? (v.reduce((x, y) => x + y, 0) / v.length).toFixed(1) : '–';
+      const v = logs.filter((l) => l[k] != null && phaseOf(l.log_date, a.periods) === ph).map((l) => +l[k]);
+      out[ph] = v.length ? v.reduce((x, y) => x + y, 0) / v.length : null;
     }
     return out;
   };
-  const mood = avgBy('mood'), energy = avgBy('energy'), sleep = avgBy('sleep_hours');
-  const weights = S.logs.filter((l) => l.weight_kg != null).map((l) => ({ d: l.log_date, v: Math.round(l.weight_kg * 10) / 10 }));
+  const phaseBars = (label, k, maxV, unit = '') => {
+    const v = avgBy(k);
+    return `<div class="phrow"><div class="small"><b>${label}</b></div>${[['period', 'Period'], ['pre', 'Week before'], ['other', 'Other days']].map(([ph, l]) =>
+      `<div class="phcell tap" data-tip="${label} ${l.toLowerCase()}: ${v[ph] == null ? 'no data yet' : v[ph].toFixed(1) + unit}">
+        <div class="bar"><i class="${ph}" style="width:${v[ph] == null ? 0 : Math.round((v[ph] / maxV) * 100)}%"></i></div>
+        <span class="small muted">${l} ${v[ph] == null ? '–' : v[ph].toFixed(1) + unit}</span></div>`).join('')}</div>`;
+  };
+  const weights = logs.filter((l) => l.weight_kg != null).map((l) => ({ d: l.log_date, v: Math.round(l.weight_kg * 10) / 10 }));
+  const sleeps = logs.filter((l) => l.sleep_hours != null).map((l) => ({ d: l.log_date, v: +l.sleep_hours }));
 
-  return `<div class="card"><h2>Your cycle</h2><div class="stats">
+  return `<div class="chips rangebar">${RANGES.map(([k, l]) => `<button class="chip ${S.range === k ? 'on' : ''}" data-act="range" data-v="${k}">${l}</button>`).join('')}</div>
+    <div class="card"><h2>Your cycle</h2><div class="stats">
       <div class="stat"><b>${a.basedOn ? a.typical + 'd' : '–'}</b><span>Typical cycle (median of last ${a.basedOn || 0})</span></div>
       <div class="stat"><b>${a.basedOn ? `${a.shortest}–${a.longest}` : '–'}</b><span>Shortest–longest (days)</span></div>
       <div class="stat"><b>${a.periods.length ? a.typicalPeriod + 'd' : '–'}</b><span>Typical period length</span></div>
       <div class="stat"><b>${a.periods.length}</b><span>Periods logged</span></div></div>
       <h3>Cycle lengths</h3>${cycleChart(a.cycles)}</div>
+    <div class="card"><h2>When symptoms happen</h2>${symptomMap(logs, a)}</div>
+    <div class="card"><h2>Mood & energy</h2>${moodChart(logs)}</div>
     <div class="card"><h2>Worth noting</h2>
       ${a.flags.length ? a.flags.map((f) => `<div class="flag ${f.level}">${esc(f.text)}</div>`).join('') : '<p class="muted">Nothing unusual in the logged cycles.</p>'}
       <p class="small muted">These are patterns in the data to discuss with a doctor, not a diagnosis.</p></div>
-    <div class="card"><h2>Symptoms</h2><p class="small muted">Share of the ${plural(st.totalDays, 'logged day')} each symptom appeared on.</p>${symHtml}</div>
-    <div class="card"><h2>Mood, energy and sleep</h2>
-      <table class="t"><tr><th></th><th>During period</th><th>Week before</th><th>Other days</th></tr>
-      <tr><td>Mood (1–5)</td><td>${mood.period}</td><td>${mood.pre}</td><td>${mood.other}</td></tr>
-      <tr><td>Energy (1–5)</td><td>${energy.period}</td><td>${energy.pre}</td><td>${energy.other}</td></tr>
-      <tr><td>Sleep (hrs)</td><td>${sleep.period}</td><td>${sleep.pre}</td><td>${sleep.other}</td></tr></table></div>
-    <div class="card"><h2>Weight</h2>${lineChart(weights.slice(-120), 'kg')}</div>`;
+    <div class="card"><h2>Most common symptoms</h2><p class="small muted">Share of the ${plural(st.totalDays, 'logged day')} in this range. Tap for the breakdown.</p>${symHtml}</div>
+    <div class="card"><h2>By cycle phase</h2>${phaseBars('Mood', 'mood', 5, '/5')}${phaseBars('Energy', 'energy', 5, '/5')}${phaseBars('Sleep', 'sleep_hours', 10, 'h')}</div>
+    <div class="card"><h2>Sleep</h2>${trendChart(sleeps.slice(-120), 'h', 'var(--teal)')}</div>
+    <div class="card"><h2>Weight</h2>${trendChart(weights.slice(-120), 'kg', 'var(--rose)')}</div>`;
 }
 
 // --------------------------------------------------------------- Health
@@ -366,6 +597,8 @@ function viewSettings() {
       <div class="grid2"><label class="field">Usual cycle (days)<input type="number" min="15" max="90" data-set="defaultCycle" value="${s.defaultCycle || 28}"></label>
       <label class="field">Usual period (days)<input type="number" min="1" max="15" data-set="defaultPeriod" value="${s.defaultPeriod || 5}"></label></div>
       <p class="small muted">Only used until 2 periods are logged; after that the app learns from your own data.</p>
+      <label class="field">Colour theme<select data-set="theme">${[['rose', 'Rose'], ['lavender', 'Lavender'], ['sage', 'Sage'], ['midnight', 'Midnight (dark)']].map(([k, l]) =>
+        `<option value="${k}" ${(s.theme || 'rose') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="switch"><span>Show estimated fertile window<br><span class="small muted">Ovulation is harder to predict with PCOD, so this is a rough guess.</span></span>
         <input type="checkbox" data-set="showFertile" ${s.showFertile ? 'checked' : ''}></label>
       <button class="btn primary block" data-act="save-profile">Save profile</button></div>
@@ -444,7 +677,13 @@ function renderSetPassword(msg = '') {
 
 // ----------------------------------------------------------- UI helpers
 function openModal(html) { $('#sheet').innerHTML = html; $('#modal').hidden = false; }
-function closeModal() { $('#modal').hidden = true; $('#sheet').innerHTML = ''; }
+function closeModal() {
+  if (S.sheet && S.dirty) setDraft(S.date); // closing a quick-log panel without saving discards it
+  S.sheet = null; $('#modal').hidden = true; $('#sheet').innerHTML = '';
+}
+function openSheet(kind) { S.sheet = kind; openModal(sheetHtml(kind)); }
+function showTip(text) { const t = $('#tip'); t.textContent = text; t.hidden = false; }
+function hideTip() { $('#tip').hidden = true; }
 let toastT;
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
@@ -461,9 +700,11 @@ async function saveDraft() {
   const d = { ...S.draft };
   d.symptoms = Object.fromEntries(Object.entries(d.symptoms).filter(([, v]) => v));
   delete d.user_id; delete d.updated_at;
+  const before = myRewards();
   if (emptyLog(d)) await store.deleteLog(d.log_date); else await store.saveLog(d);
   S.logs = await store.getLogs(S.owner);
   S.dirty = false;
+  return celebrate(before, myRewards());
 }
 function switchDate(date) {
   if (S.dirty && !confirm('You have unsaved changes for this day. Leave without saving?')) return;
@@ -473,6 +714,9 @@ function switchDate(date) {
 // -------------------------------------------------------------- events
 document.addEventListener('click', (e) => {
   if (e.target.id === 'modal') return closeModal();
+  const tipEl = e.target.closest('[data-tip]');
+  if (tipEl && !tipEl.dataset.act) return showTip(tipEl.dataset.tip);
+  if (!e.target.closest('#tip')) hideTip();
   const tab = e.target.closest('[data-tab]');
   if (tab) { S.tab = tab.dataset.tab; render(); return window.scrollTo(0, 0); }
   const el = e.target.closest('[data-act]');
@@ -495,19 +739,31 @@ document.addEventListener('click', (e) => {
     med: () => { const i = d.meds_taken.indexOf(el.dataset.id); i >= 0 ? d.meds_taken.splice(i, 1) : d.meds_taken.push(el.dataset.id); S.dirty = true; render(); },
     date: () => switchDate(addDays(S.date, +el.dataset.n)),
     'date-today': () => switchDate(todayStr()),
-    'save-log': () => guard(async () => { await saveDraft(); toast('Saved ✓'); render(); }),
+    sheet: () => openSheet(el.dataset.k),
+    'sheet-cancel': closeModal,
+    'sheet-save': () => guard(async () => { const won = await saveDraft(); S.sheet = null; closeModal(); if (!won) toast('Saved ✓'); render(); }),
+    collection: () => openModal(collectionHtml()),
+    'bad-save': () => guard(async () => {
+      const note = $('#badNote').value.trim();
+      d.mood = 1;
+      d.notes = ['😣 Rough day' + (note ? ': ' + note : ''), d.notes].filter(Boolean).join('\n');
+      const won = await saveDraft(); S.sheet = null; closeModal(); if (!won) toast('Logged. Take it easy today 💗'); render();
+    }),
+    'ring-day': () => { if (S.dirty && !confirm('Leave without saving changes?')) return; setDraft(el.dataset.d); S.fullLog = true; render(); },
+    'toggle-full': () => { S.fullLog = !S.fullLog; render(); },
+    'all-syms': () => { S.allSyms = !S.allSyms; render(); },
+    range: () => { S.range = el.dataset.v; render(); },
+    'save-log': () => guard(async () => { const won = await saveDraft(); S.fullLog = false; if (!won) toast('Saved ✓'); render(); window.scrollTo(0, 0); }),
     'clear-log': () => guard(async () => {
       if (!confirm('Clear everything logged for this day?')) return;
       await store.deleteLog(S.date); S.logs = await store.getLogs(S.owner); setDraft(S.date); toast('Cleared'); render();
     }),
-    'quick-period': () => guard(async () => {
-      d.flow = 'medium'; await saveDraft(); toast('Period logged — adjust the flow any time'); render();
-    }),
+
     month: () => {
       const [y, m] = S.month.split('-').map(Number), dt = new Date(Date.UTC(y, m - 1 + +el.dataset.n, 1));
       S.month = dt.toISOString().slice(0, 7); render();
     },
-    'cal-day': () => { if (S.dirty && !confirm('Leave without saving changes?')) return; setDraft(el.dataset.d); S.tab = 'today'; render(); window.scrollTo(0, 0); },
+    'cal-day': () => { if (S.dirty && !confirm('Leave without saving changes?')) return; setDraft(el.dataset.d); S.fullLog = true; S.tab = 'today'; render(); window.scrollTo(0, 0); },
     'med-edit': () => medForm(el.dataset.id),
     'rec-edit': () => recForm(el.dataset.id),
     'med-del': () => guard(async () => {
@@ -525,7 +781,7 @@ document.addEventListener('click', (e) => {
       const get = (k) => document.querySelector(`[data-set="${k}"]`);
       S.profile.display_name = get('display_name').value.trim();
       S.profile.settings = { ...settings(), defaultCycle: num(get('defaultCycle').value) || 28,
-        defaultPeriod: num(get('defaultPeriod').value) || 5, showFertile: get('showFertile').checked };
+        defaultPeriod: num(get('defaultPeriod').value) || 5, showFertile: get('showFertile').checked, theme: get('theme').value };
       await store.saveProfile({ display_name: S.profile.display_name, settings: S.profile.settings });
       toast('Profile saved ✓'); render();
     }),
@@ -581,6 +837,7 @@ document.addEventListener('change', (e) => {
       toast('Saved ✓');
     });
   }
+  if (t.dataset.set === 'theme') document.documentElement.dataset.theme = t.value;
   if (t.dataset.change === 'viewing') return guard(async () => { S.owner = t.value; S.tab = 'today'; await loadAll(); });
   if (t.dataset.change === 'import') {
     return guard(async () => {
