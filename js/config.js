@@ -1,0 +1,14 @@
+// ---------------------------------------------------------------------
+// Supabase connection settings.
+//
+// Paste the two values from Supabase → Project Settings → API.
+// The "anon public" key is MEANT to be public: it only lets the app talk
+// to the database, and Row Level Security (see supabase/schema.sql)
+// decides what each signed-in person may read or write.
+// NEVER paste the "service_role" key here.
+//
+// Leave both empty to run in "this device only" mode: data is saved in
+// the browser on this phone and nothing is sent anywhere.
+// ---------------------------------------------------------------------
+export const SUPABASE_URL = '';
+export const SUPABASE_ANON_KEY = '';
