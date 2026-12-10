@@ -629,7 +629,7 @@ function viewSettings() {
       ${cloud ? '<button class="btn block" data-act="signout">Sign out</button>' : ''}
       <button class="btn ghost block" data-act="privacy">Privacy & disclaimer</button>
       <button class="btn danger block" style="margin-top:8px" data-act="delete-account">${cloud ? 'Delete my account and all data' : 'Erase all data on this device'}</button></div>
-    <p class="small muted center">Bloom is open source · <a href="https://github.com/Ehaan15/bloom-cycle-tracker" id="srcLink" target="_blank" rel="noopener">view the code</a></p>`;
+    <p class="small muted center">Bloom is open source · <a href="https://github.com/Ehaan15/berrybloom" id="srcLink" target="_blank" rel="noopener">view the code</a></p>`;
 }
 
 const PRIVACY = `<h2>Privacy & disclaimer</h2>
