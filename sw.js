@@ -1,8 +1,8 @@
 // Service worker: lets the app open offline and be installed on a phone.
 // Bump VERSION whenever you change files so phones fetch the new copy.
-const VERSION = 'berrybloom-v4';
+const VERSION = 'berrybloom-v5';
 const SHELL = ['./', 'index.html', 'css/style.css', 'js/app.js', 'js/cycle.js', 'js/store.js', 'js/config.js',
-  'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
+  'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

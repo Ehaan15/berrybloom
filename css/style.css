@@ -255,3 +255,4 @@ svg.chart rect.tap:active, .symrow.tap:active { opacity: .7; }
 @media (prefers-color-scheme: dark) { :root { --window: #7a3550; } [data-theme="lavender"] { --window: #54457e; } [data-theme="sage"] { --window: #2f6650; } }
 [data-theme="midnight"] { --window: #6a3560; }
 .ring .seg.window { stroke-dasharray: 3 2; }
+.topbar h1 { display: flex; align-items: center; gap: 8px; } .topbar .logo { border-radius: 8px; }

@@ -1,7 +1,7 @@
 {
   "name": "BerryBloom — Cycle & PCOD Tracker",
   "short_name": "BerryBloom",
-  "description": "Private period, symptom and PCOD tracker.",
+  "description": "Your cycle, your way. A private period and PCOD tracker.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
@@ -10,6 +10,6 @@
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
-    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }
