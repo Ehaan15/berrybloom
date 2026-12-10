@@ -30,7 +30,8 @@ class LocalStore {
   save() { localStorage.setItem(this.KEY, JSON.stringify(this.db)); }
   async init() {
     this.db = this.load() || { profile: { user_id: 'local', display_name: '', settings: {} },
-      symptoms: seedSymptoms('local'), logs: [], meds: [], records: [] };
+      symptoms: seedSymptoms('local'), logs: [], meds: [], records: [], journal: [] };
+    this.db.journal ||= []; // older saved data had no journal
     this.save();
     return this.me;
   }
@@ -51,6 +52,9 @@ class LocalStore {
   async listRecords() { return [...this.db.records].sort((a, b) => b.record_date.localeCompare(a.record_date)); }
   async saveRecord(r) { this.#upsert('records', { ...r, id: r.id || uid() }); }
   async deleteRecord(id) { this.db.records = this.db.records.filter((x) => x.id !== id); this.save(); }
+  async listJournal() { return [...this.db.journal].sort((a, b) => b.entry_date.localeCompare(a.entry_date) || (b.created_at || '').localeCompare(a.created_at || '')); }
+  async saveJournal(j) { this.#upsert('journal', { created_at: new Date().toISOString(), ...j, id: j.id || uid() }); }
+  async deleteJournal(id) { this.db.journal = this.db.journal.filter((x) => x.id !== id); this.save(); }
   async listShares() { return []; }
   async sharedWithMe() { return []; }
   async deleteAccount() { localStorage.removeItem(this.KEY); }
@@ -146,6 +150,16 @@ class SupabaseStore {
   }
   async saveRecord(r) { await this.#ok(this.sb.from('health_records').upsert({ ...r, user_id: this.me.id })); }
   async deleteRecord(id) { await this.#ok(this.sb.from('health_records').delete().eq('id', id)); }
+
+  // Journal — owner only. The database has no sharing rule for this table.
+  async listJournal() {
+    return this.#ok(this.sb.from('journal_entries').select('*').eq('user_id', this.me.id)
+      .order('entry_date', { ascending: false }).order('created_at', { ascending: false }));
+  }
+  async saveJournal(j) {
+    await this.#ok(this.sb.from('journal_entries').upsert({ ...j, user_id: this.me.id, updated_at: new Date().toISOString() }));
+  }
+  async deleteJournal(id) { await this.#ok(this.sb.from('journal_entries').delete().eq('id', id)); }
 
   // Sharing
   async listShares() { return this.#ok(this.sb.from('shares').select('*').eq('owner_id', this.me.id)); }

@@ -228,3 +228,30 @@ svg.chart rect.tap:active, .symrow.tap:active { opacity: .7; }
 .cbox.big { padding: 30px 40px; } .cbox.big .cemoji { font-size: 84px; }
 @keyframes popIn { from { transform: scale(.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 @keyframes wiggle { 0%,100% { transform: rotate(0); } 25% { transform: rotate(-12deg) scale(1.1); } 60% { transform: rotate(10deg); } }
+
+/* ---------- PCOD window, journal, settings gear ---------- */
+:root { --window: #f6d0dc; } [data-theme="lavender"] { --window: #e0d5f7; } [data-theme="sage"] { --window: #d3e8dd; }
+@media (prefers-color-scheme: dark) { :root { --window: #5a2b3b; } [data-theme="lavender"] { --window: #3d335c; } [data-theme="sage"] { --window: #284a3c; } }
+[data-theme="midnight"] { --window: #4a2a44; }
+.ring .seg.window { stroke: var(--window); }
+.cal button.window { background: var(--window); }
+#gear { border: none; background: var(--rose-soft); color: var(--rose); width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; cursor: pointer; }
+#gear.active { background: var(--rose); color: var(--rose-ink); }
+.quick { grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.quick button { font-size: 11.5px; padding: 10px 2px 9px; } .quick button span { font-size: 22px; }
+.chip.sm { min-height: 32px; padding: 5px 11px; font-size: 13px; }
+.jtext { min-height: 150px; margin-top: 12px; line-height: 1.5; }
+.jentry { padding: 12px 0; border-bottom: 1px solid var(--line); cursor: pointer; } .jentry:last-child { border: 0; }
+.jentry:active { opacity: .7; }
+.jprompt { color: var(--rose); font-weight: 600; margin: 4px 0 2px; }
+.jbody { white-space: pre-wrap; font-size: 15px; line-height: 1.5; }
+.memory { background: linear-gradient(135deg, var(--rose-soft), var(--card)); }
+.signal { border-left: 4px solid var(--teal); }
+.firstp { margin-top: 8px; }
+
+.chips.scroll { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.chips.scroll::-webkit-scrollbar { display: none; } .chips.scroll .chip { flex: 0 0 auto; }
+:root { --window: #eea3bb; } [data-theme="lavender"] { --window: #c4b0ef; } [data-theme="sage"] { --window: #9fcdb6; }
+@media (prefers-color-scheme: dark) { :root { --window: #7a3550; } [data-theme="lavender"] { --window: #54457e; } [data-theme="sage"] { --window: #2f6650; } }
+[data-theme="midnight"] { --window: #6a3560; }
+.ring .seg.window { stroke-dasharray: 3 2; }

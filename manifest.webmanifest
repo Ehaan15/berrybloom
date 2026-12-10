@@ -1,6 +1,6 @@
 {
-  "name": "Bloom — Cycle & PCOD Tracker",
-  "short_name": "Bloom",
+  "name": "BerryBloom — Cycle & PCOD Tracker",
+  "short_name": "BerryBloom",
   "description": "Private period, symptom and PCOD tracker.",
   "start_url": "./",
   "scope": "./",

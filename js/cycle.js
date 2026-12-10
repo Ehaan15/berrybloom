@@ -72,8 +72,23 @@ export function analyse(logs, settings = {}, today = todayStr()) {
   const spread = recent.length >= 2 ? Math.max(2, Math.round(sd(recent))) : 4;
   const typicalPeriod = periods.length ? Math.round(median(periods.slice(-6).map((p) => p.length))) : defaultPeriod;
 
+  // PCOD-aware: cycles can swing a lot, so besides the median we keep a
+  // "likely window" from her own range of recent cycle lengths (roughly the
+  // middle 60% of them), and a regularity label from how much they vary.
+  const sorted = [...recent].sort((x, y) => x - y);
+  const pick = (q) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.round((sorted.length - 1) * q)))];
+  const winLo0 = sorted.length >= 2 ? Math.min(typical, pick(0.2)) : typical - 4;
+  const winHi0 = sorted.length >= 2 ? Math.max(typical, pick(0.8)) : typical + 4;
+  const variation = sorted.length >= 2 ? sorted[sorted.length - 1] - sorted[0] : null;
+  const regularity = variation == null || sorted.length < 3 ? 'unknown' : variation <= 7 ? 'regular' : variation <= 14 ? 'somewhat irregular' : 'irregular';
+  // Don't be falsely precise: irregular cycles get at least a week-wide window.
+  let winLo = winLo0, winHi = winHi0;
+  const minWidth = regularity === 'irregular' ? 9 : regularity === 'somewhat irregular' ? 7 : 4;
+  for (let k = 0; winHi - winLo < minWidth; k++) k % 2 ? winLo-- : winHi++;
+
   const last = periods[periods.length - 1] || null;
   const res = {
+    regularity, variation, winLo, winHi, windowStart: null, windowEnd: null, inWindow: false, pastWindow: 0,
     periods, cycles, typical, spread, typicalPeriod,
     basedOn: recent.length,
     shortest: recent.length ? Math.min(...recent) : null,
@@ -89,6 +104,10 @@ export function analyse(logs, settings = {}, today = todayStr()) {
   res.nextStart = addDays(last.start, typical);
   res.daysUntil = diffDays(today, res.nextStart);
   if (res.daysUntil < 0) res.late = -res.daysUntil;
+  res.windowStart = addDays(last.start, winLo);
+  res.windowEnd = addDays(last.start, winHi);
+  res.inWindow = !res.inPeriod && today >= res.windowStart && today <= res.windowEnd;
+  res.pastWindow = Math.max(0, diffDays(res.windowEnd, today));
   const ov = addDays(res.nextStart, -luteal);
   res.fertile = { start: addDays(ov, -5), end: addDays(ov, 1), ovulation: ov };
 
@@ -118,7 +137,9 @@ export function dayStatus(date, a, logsByDate, showFertile) {
   const log = logsByDate[date];
   if (log && BLEED.has(log.flow)) return 'period';
   if (log && log.flow === 'spotting') return 'spotting';
-  if (a.nextStart && date >= a.nextStart && date < addDays(a.nextStart, a.typicalPeriod) && date > todayStr())
+  const irregular = a.regularity === 'irregular' || a.regularity === 'somewhat irregular';
+  if (irregular && a.windowStart && date >= a.windowStart && date <= a.windowEnd && date > todayStr()) return 'window';
+  if (!irregular && a.nextStart && date >= a.nextStart && date < addDays(a.nextStart, a.typicalPeriod) && date > todayStr())
     return 'predicted';
   if (showFertile && a.fertile && date >= a.fertile.start && date <= a.fertile.end && date >= todayStr())
     return 'fertile';
@@ -250,10 +271,12 @@ export function weekRecap(logs, today = todayStr()) {
  *   💐 bouquet   – every 10 roses
  *   🧸 teddy     – every 7 days in a row
  *   🌸 blossom   – every cycle logged on at least 80% of its days
- * Missing a day only resets the streak; nothing collected is ever lost.
+ *   🍓 berry     – every journal entry
+ * A day counts if she logged OR journaled. Missing a day only resets the
+ * streak; nothing collected is ever lost.
  */
-export function rewards(logs, periods, today = todayStr()) {
-  const dates = [...new Set(logs.map((l) => l.log_date))].filter((d) => d <= today).sort();
+export function rewards(logs, periods, today = todayStr(), journal = []) {
+  const dates = [...new Set([...logs.map((l) => l.log_date), ...journal.map((j) => j.entry_date)])].filter((d) => d <= today).sort();
   let teddies = 0, run = 0, best = 0, prev = null;
   for (const d of dates) {
     run = prev && diffDays(prev, d) === 1 ? run + 1 : 1;
@@ -269,6 +292,23 @@ export function rewards(logs, periods, today = todayStr()) {
     if (k / c.length >= 0.8) blossoms++;
   }
   const roses = dates.length;
-  return { roses, bouquets: Math.floor(roses / 10), teddies, blossoms, streak, best,
+  return { roses, bouquets: Math.floor(roses / 10), teddies, blossoms, berries: journal.filter((j) => j.entry_date <= today).length, streak, best,
     loggedToday: set.has(today), toTeddy: 7 - (streak % 7), toBouquet: 10 - (roses % 10) };
+}
+
+/**
+ * Body signals (PCOD-friendly prediction). Calendar maths alone struggles with
+ * irregular cycles, so we also watch for her own usual pre-period signs. If
+ * symptoms that usually come before her period showed up in the last 3 days,
+ * her period has historically followed within about `lead` days.
+ */
+export function bodySignals(logs, fs, a, today = todayStr()) {
+  if (!a.lastStart || a.inPeriod || a.cycleDay < 12) return null;
+  const pre = fs.filter((f) => f.kind === 'pre');
+  if (!pre.length) return null;
+  const byDate = Object.fromEntries(logs.map((l) => [l.log_date, l]));
+  const seen = pre.filter((f) => [0, 1, 2].some((k) => byDate[addDays(today, -k)]?.symptoms?.[f.id]));
+  if (!seen.length || (seen.length < 2 && seen[0].share < 0.75)) return null;
+  const maxLead = Math.max(...seen.map((f) => f.lead));
+  return { ids: seen.map((f) => f.id), from: addDays(today, 1), to: addDays(today, maxLead), maxLead };
 }

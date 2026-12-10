@@ -1,15 +1,19 @@
-# 🌸 Bloom — Cycle & PCOD Tracker
+# 🌸 BerryBloom — Cycle & PCOD Tracker
 
 A free, open-source, phone-friendly tracker for periods, symptoms and everything related to PCOD (Polycystic Ovarian Disease, also called PCOS — Polycystic Ovary Syndrome).
 
-- **Today** — log flow, symptoms (mild / moderate / severe), mood, energy, sleep, weight, exercise, medicines taken and notes. "My period started today" in one tap.
-- **Calendar** — period days, spotting, predicted next period, optional fertile-window estimate, and period history.
-- **Insights** — typical cycle (median, so one very long cycle doesn't skew it), shortest–longest range, cycle-length chart, which symptoms show up most and whether they cluster before or during periods, mood/energy/sleep by cycle phase, weight trend.
-- **Worth noting** — flags patterns to bring up with a doctor: cycles over 35 or under 21 days, large variation, no period for 90+ days, periods longer than 7 days, many heavy days. (Information, not a diagnosis.)
-- **Health** — medicines & supplements, appointments, lab results and scans, plus a one-page **Doctor summary** you can print or save as PDF (Portable Document Format).
-- **Your own symptom list** — rename, regroup, hide, delete or add symptoms.
-- **Private by default** — use it on one device with no account, or sign in to sync. Sharing is view-only, opt-in and can be stopped any time.
-- **Backup, restore, and delete everything** in one place. Installs to the home screen and opens offline.
+- **Built for PCOD (Polycystic Ovarian Disease)** — irregular cycles aren't treated as "late". The app learns her own range and shows a **likely window** instead of one falsely precise date, labels cycles regular / somewhat irregular / irregular, and watches her **body's signals**: when the pre-period symptoms she usually gets show up, it says her period usually follows within a few days.
+- **Cycle wheel** — tappable ring of the current cycle (period, likely window, today). Shows from the first screen with a "when did your last period start?" setup.
+- **Quick log** — flow, mood & energy, symptoms (her usual ones first), rough day, journal; full log for weight, exercise, medicines, notes.
+- **Journal** — private entries with optional prompts and mood, each tagged with its cycle day, search, and "last cycle, around today you wrote…". Never shared, never in the doctor summary — enforced by the database.
+- **Insights** — tap-for-detail charts: cycle lengths, a symptom-by-cycle-day map, mood & energy (7-day average) with period days shaded, sleep, weight, phase comparisons; 3 months / 6 months / 1 year / all.
+- **Heads-up forecasts & weekly recap** — e.g. "Acne usually starts ~5 days before your period".
+- **Worth noting** — flags patterns to bring up with a doctor (cycles over 35 or under 21 days, large variation, no period for 90+ days, long periods, many heavy days). Information, not a diagnosis.
+- **Health** — medicines & supplements, appointments, lab results, scans, and a printable **Doctor summary**.
+- **Rewards garden** — 🌹 a rose for each day she logs or journals, 💐 bouquet per 10 roses, 🧸 teddy bear per 7-day streak, 🌸 blossom per well-logged cycle, 🍓 berry per journal entry. Missing a day never takes anything away.
+- **Private by default, invite-only** — sharing is view-only and opt-in; journal is never shared. Export, restore, and delete-everything built in. Themes: Rose, Lavender, Sage, Midnight. Installs to the home screen and opens offline.
+
+All insights are **rule-based** (counts, medians, ranges over her own data) — no AI (artificial intelligence) model sees her data, so every number can be explained.
 
 No frameworks and no build step: plain HTML (HyperText Markup Language), CSS (Cascading Style Sheets) and JavaScript.
 
@@ -71,7 +75,7 @@ This is where the "confirm your email" link sends people back to. Keep **Authent
 `INVITE_ONLY` in `js/config.js` is `true`, which hides "Create account" in the app. To lock it for real:
 1. **Authentication → Sign In / Providers** → turn **off** "Allow new users to sign up". Now the database refuses any sign-up that wasn't invited, even if someone edits the app's code.
 2. To add someone: **Authentication → Users → Add user → Send invitation** → type their email.
-3. They get an email, tap the link, land in Bloom and choose a password. Done.
+3. They get an email, tap the link, land in BerryBloom and choose a password. Done.
 
 "Forgot password?" on the sign-in screen emails a reset link that works the same way.
 

@@ -77,3 +77,30 @@ test('rewards: roses, bouquets, teddies, streaks, blossoms', () => {
   const full = [...period('2026-01-01', 5), ...Array.from({ length: 25 }, (_, i) => ({ log_date: addDays('2026-01-06', i), flow: 'none' })), ...period('2026-01-31', 5)];
   assert.equal(rewards(full, findPeriods(full), '2026-02-05').blossoms, 1);
 });
+
+test('journal entries count as active days and earn berries', () => {
+  const logs = [{ log_date: '2026-12-01', flow: 'none' }];
+  const journal = [{ entry_date: '2026-12-02', body: 'a' }, { entry_date: '2026-12-02', body: 'b' }, { entry_date: '2026-12-03', body: 'c' }];
+  const r = rewards(logs, [], '2026-12-03', journal);
+  assert.equal(r.roses, 3); assert.equal(r.berries, 3); assert.equal(r.streak, 3);
+});
+
+import { bodySignals } from '../js/cycle.js';
+test('PCOD-aware window, regularity and body signals', () => {
+  const starts = ['2026-01-01', '2026-02-10', '2026-03-12', '2026-05-01', '2026-06-01'];   // 40, 30, 50, 31
+  const logs = starts.flatMap((s) => period(s, 5));
+  const a = analyse(logs, {}, '2026-06-20');
+  assert.equal(a.regularity, 'irregular');                 // varies by 20 days
+  assert.ok(a.winLo <= a.typical && a.winHi >= a.typical);
+  assert.equal(a.windowStart, addDays('2026-06-01', a.winLo));
+  // Regular cycles → narrow window
+  const reg = ['2026-01-01', '2026-01-29', '2026-02-27', '2026-03-27', '2026-04-24'].flatMap((s) => period(s, 5));
+  assert.equal(analyse(reg, {}, '2026-05-01').regularity, 'regular');
+  // Body signals: acne 3 days before each period → seen today → period expected within 3 days
+  const l2 = [...reg];
+  for (const s of ['2026-01-29', '2026-02-27', '2026-03-27', '2026-04-24']) l2.push({ log_date: addDays(s, -3), flow: 'none', symptoms: { acne: 1 } });
+  l2.push({ log_date: '2026-05-19', flow: 'none', symptoms: { acne: 2 } });
+  const a2 = analyse(l2, {}, '2026-05-19');
+  const sig = bodySignals(l2, forecasts(l2, a2.periods, a2, '2026-05-19'), a2, '2026-05-19');
+  assert.deepEqual(sig.ids, ['acne']); assert.equal(sig.to, '2026-05-22');
+});

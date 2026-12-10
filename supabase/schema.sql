@@ -72,6 +72,19 @@ create table if not exists public.health_records (
   created_at   timestamptz not null default now()
 );
 
+-- Journal: private writing. Deliberately has NO "shared read" rule below,
+-- so it stays visible only to its owner even when the tracker is shared.
+create table if not exists public.journal_entries (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null references auth.users(id) on delete cascade default auth.uid(),
+  entry_date  date not null,
+  body        text not null,
+  mood        smallint check (mood between 1 and 5),
+  prompt      text,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+
 create table if not exists public.shares (
   owner_id      uuid not null references auth.users(id) on delete cascade default auth.uid(),
   viewer_email  text not null,
@@ -110,6 +123,7 @@ alter table public.daily_logs     enable row level security;
 alter table public.medications    enable row level security;
 alter table public.health_records enable row level security;
 alter table public.shares         enable row level security;
+alter table public.journal_entries enable row level security;
 
 -- profiles
 drop policy if exists "own profile"    on public.profiles;
@@ -132,6 +146,11 @@ begin
                       using (public.is_shared_with_me(user_id))', t);
   end loop;
 end $$;
+
+-- journal_entries: owner only, never shared
+drop policy if exists "own journal" on public.journal_entries;
+create policy "own journal" on public.journal_entries for all
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
 
 -- shares: the owner manages their list; a viewer can see who shared with them
 drop policy if exists "owner manages shares" on public.shares;

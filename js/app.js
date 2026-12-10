@@ -1,7 +1,7 @@
-// Bloom — the screens and what happens when you tap things.
+// BerryBloom — the screens and what happens when you tap things.
 import { cloudAvailable, inviteOnly, getMode, setMode, makeStore, newId } from './store.js';
 import { analyse, dayStatus, symptomStats, phaseOf, addDays, diffDays, todayStr, BLEED,
-  symptomByCycleDay, forecasts, usualSymptoms, weekRecap, findPeriods, rewards } from './cycle.js';
+  symptomByCycleDay, forecasts, usualSymptoms, weekRecap, findPeriods, rewards, bodySignals, cycleDayOf } from './cycle.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -22,7 +22,7 @@ let store;
 const S = {
   me: null, owner: null, tab: 'today', date: todayStr(), month: todayStr().slice(0, 7),
   profile: { settings: {} }, symptoms: [], logs: [], meds: [], records: [], shares: [], shared: [],
-  draft: null, dirty: false, sheet: null, fullLog: false, allSyms: false, range: '6m',
+  draft: null, dirty: false, sheet: null, fullLog: false, allSyms: false, range: '6m', journal: [], jdraft: null, jq: '',
 };
 const readOnly = () => S.me && S.owner !== S.me.id;
 const settings = () => S.profile.settings || {};
@@ -55,6 +55,7 @@ async function loadAll() {
     store.getProfile(o), store.listSymptoms(o), store.getLogs(o), store.listMeds(o), store.listRecords(o),
   ]);
   S.profile.settings ||= {};
+  S.journal = readOnly() ? [] : await store.listJournal();
   if (!readOnly()) [S.shares, S.shared] = await Promise.all([store.listShares(), store.sharedWithMe()]);
   setDraft(S.date);
   $('#tabs').hidden = false;
@@ -72,8 +73,8 @@ function setDraft(date) {
 
 // --------------------------------------------------------------- render
 function render() {
-  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === S.tab));
-  const views = { today: viewToday, calendar: viewCalendar, insights: viewInsights, health: viewHealth, settings: viewSettings };
+  document.querySelectorAll('#tabs button, #gear').forEach((b) => b.classList.toggle('active', b.dataset.tab === S.tab));
+  const views = { today: viewToday, calendar: viewCalendar, journal: viewJournal, insights: viewInsights, health: viewHealth, settings: viewSettings };
   $('#view').innerHTML = views[S.tab]();
   if (S.sheet) $('#sheet').innerHTML = sheetHtml(S.sheet);
   document.documentElement.dataset.theme = settings().theme || 'rose';
@@ -98,14 +99,23 @@ const arcPath = (r, a0, a1) => {
 };
 
 function cycleRing(a) {
-  const name = S.profile.display_name;
+  const name = S.profile.display_name, t = todayStr();
   if (!a.lastStart) {
-    return `<div class="card hero"><div class="sub">${name ? `Hi ${esc(name)} 🌸` : 'Welcome 🌸'}</div>
-      <div class="big" style="font-size:26px;margin-top:6px">Log your last period to start</div>
-      <div class="tiny">Tap "Flow" below on the first day of your period (use ‹ to go back to past days). Your cycle ring appears after that.</div></div>`;
+    // First run: show an empty wheel straight away, with one question that fills it in.
+    let segs = '';
+    for (let i = 1; i <= 28; i++) segs += `<path class="seg future" d="${arcPath(108, (i - 1) * (360 / 28) + 0.9, i * (360 / 28) - 0.9)}" style="animation-delay:${i * 12}ms"/>`;
+    return `<div class="card ringcard"><div class="ringwrap"><svg viewBox="0 0 260 260" class="ring" aria-hidden="true">${segs}</svg>
+      <div class="ringcenter"><div class="small muted">${name ? `Hi ${esc(name)} 🌸` : 'Welcome 🌸'}</div><div class="ringday" style="font-size:30px">Your wheel</div>
+      <div class="small muted">fills in once you add your last period</div></div></div>
+      ${readOnly() ? '<p class="muted center">No periods logged yet.</p>' : `<form data-form="firstperiod" class="firstp">
+        <label class="field">When did your last period start?<input type="date" name="start" required max="${t}" value="${addDays(t, -14)}"></label>
+        <label class="field">How many days did it last (or has it lasted so far)?<input type="number" name="len" min="1" max="15" value="5" required inputmode="numeric"></label>
+        <button class="btn primary block">Start my wheel</button>
+        <p class="small muted center" style="margin:8px 0 0">Irregular cycles are fine — BerryBloom learns your own pattern instead of assuming 28 days.</p></form>`}</div>`;
   }
-  const t = todayStr(), lb = logsByDate();
-  const L = Math.min(100, Math.max(a.typical, a.cycleDay + (a.late ? 2 : 0), a.typicalPeriod + 1));
+  const lb = logsByDate();
+  const irregular = ['irregular', 'somewhat irregular'].includes(a.regularity);
+  const L = Math.min(100, Math.max(irregular ? a.winHi : a.typical, a.cycleDay + (a.cycleDay >= a.typical ? 2 : 0), a.typicalPeriod + 1));
   const step = 360 / L, gap = L <= 60 ? 0.9 : 0.3;
   let segs = '';
   for (let i = 1; i <= L; i++) {
@@ -114,34 +124,57 @@ function cycleRing(a) {
     let cls = 'future';
     if (log && BLEED.has(log.flow)) cls = 'period';
     else if (log?.flow === 'spotting') cls = 'spot';
-    else if (i > a.typical) cls = 'late';
+    else if (irregular && i > a.winLo && i <= a.winHi) cls = 'window';
+    else if (i > (irregular ? a.winHi : a.typical)) cls = 'late';
     else if (settings().showFertile && d >= a.fertile.start && d <= a.fertile.end) cls = 'fert';
-    else if (i > a.typical - 7) cls = 'pre';
+    else if (!irregular && i > a.typical - 7) cls = 'pre';
     if (d < t && !['period', 'spot'].includes(cls)) cls += ' past';
     const label = `${fmt(d, { weekday: 'short', day: 'numeric', month: 'short' })} · cycle day ${i}`;
-    const what = cls.startsWith('period') ? 'period' : cls.startsWith('spot') ? 'spotting' : cls.startsWith('late') ? 'past your usual cycle length'
-      : cls.startsWith('pre') ? 'the week before your period' : cls.startsWith('fert') ? 'estimated fertile window' : '';
+    const what = { period: 'period', spot: 'spotting', late: 'longer than your usual cycle', pre: 'the week before your period',
+      fert: 'estimated fertile window', window: 'your likely period window' }[cls.split(' ')[0]] || '';
     const attrs = d <= t ? `data-act="ring-day" data-d="${d}"` : `data-tip="${esc(label)}${what ? ' — ' + what : ''}"`;
     segs += `<path class="seg ${cls}${d === t ? ' now' : ''}" d="${arcPath(108, (i - 1) * step + gap, i * step - gap)}" ${attrs}
       style="animation-delay:${(i * 12)}ms"><title>${esc(label)}</title></path>`;
   }
-  const [mx, my] = polar(108, (a.cycleDay - 0.5) * step);
-  let sub;
-  if (a.inPeriod) sub = `Period day ${a.cycleDay}`;
-  else if (a.late) sub = `${plural(a.late, 'day')} later than usual`;
-  else if (a.daysUntil === 0) sub = 'Period may start today';
-  else sub = `Period in ~${plural(a.daysUntil, 'day')}`;
+  const [mx, my] = polar(108, (Math.min(a.cycleDay, L) - 0.5) * step);
+  const win = `${fmt(a.windowStart)} – ${fmt(a.windowEnd)}`;
+  let sub, small;
+  if (a.inPeriod) { sub = `Period day ${a.cycleDay}`; small = `Usually lasts ${plural(a.typicalPeriod, 'day')}`; }
+  else if (irregular) {
+    if (a.pastWindow > 0) { sub = 'Longer cycle than usual'; small = `Common with PCOD · your range ${a.winLo}–${a.winHi} days`; }
+    else if (a.inWindow) { sub = 'Could start any day'; small = `Likely window until ${fmt(a.windowEnd)}`; }
+    else { sub = `Window opens in ~${plural(diffDays(t, a.windowStart), 'day')}`; small = `Likely ${win}`; }
+  } else if (a.late) { sub = 'Longer than your usual cycle'; small = `Usual cycle ${a.typical} days`; }
+  else if (a.daysUntil === 0) { sub = 'Period may start today'; small = `Usual cycle ${a.typical} days`; }
+  else { sub = `Period in ~${plural(a.daysUntil, 'day')}`; small = `Next ~${fmt(a.nextStart)} (±${a.spread})`; }
+  const reg = { regular: '🟢 Regular cycles', 'somewhat irregular': '🟡 Somewhat irregular', irregular: '🟠 Irregular cycles', unknown: '⚪ Still learning your pattern' }[a.regularity];
   return `<div class="card ringcard">
     <div class="ringwrap"><svg viewBox="0 0 260 260" class="ring" role="img" aria-label="Cycle ring">${segs}
       <circle cx="${mx}" cy="${my}" r="11" class="marker"/></svg>
       <div class="ringcenter"><div class="small muted">${name ? esc(name) + "'s cycle" : 'Your cycle'}</div>
-        <div class="ringday">Day ${a.cycleDay}</div><div class="ringsub">${sub}</div>
-        <div class="small muted">${a.late ? `Usual cycle ${a.typical} days` : `Next ~${fmt(a.nextStart)} (±${a.spread})`}</div></div></div>
+        <div class="ringday">Day ${a.cycleDay}</div><div class="ringsub">${sub}</div><div class="small muted">${small}</div></div></div>
     <div class="legend center" style="justify-content:center"><span><i style="background:var(--rose)"></i>Period</span>
-      <span><i style="background:var(--pre)"></i>Week before</span>${a.late ? '<span><i style="background:var(--warn)"></i>Late</span>' : ''}
+      ${irregular ? '<span><i style="background:var(--window)"></i>Likely window</span>' : '<span><i style="background:var(--pre)"></i>Week before</span>'}
+      ${a.cycleDay > (irregular ? a.winHi : a.typical) ? '<span><i style="background:var(--warn)"></i>Longer than usual</span>' : ''}
       ${settings().showFertile ? '<span><i style="background:var(--fert)"></i>Est. fertile</span>' : ''}</div>
-    <p class="small muted center" style="margin:6px 0 0">Tap a day on the ring to see or edit it · ${a.basedOn ? `based on ${plural(a.basedOn, 'cycle')}` : `using a ${a.typical}-day default for now`}</p>
+    <p class="small center" style="margin:6px 0 0"><span class="tap" data-tip="${esc(regularityTip(a))}">${reg} ⓘ</span></p>
+    <p class="small muted center" style="margin:4px 0 0">Tap a day on the ring to see or edit it · ${a.basedOn ? `based on ${plural(a.basedOn, 'cycle')}` : `using a ${a.typical}-day default for now`}</p>
   </div>`;
+}
+
+function regularityTip(a) {
+  if (a.regularity === 'unknown') return 'After 3 logged cycles, BerryBloom works out how regular your cycles are and switches to a likely window if they vary a lot.';
+  return `Your recent cycles ranged from ${a.shortest} to ${a.longest} days (a ${a.variation}-day spread). Up to 7 days is usually called regular. `
+    + (a.regularity === 'regular' ? 'So predictions use a single likely date.' : 'So instead of one date, BerryBloom shows a likely window based on your own range, and watches your usual pre-period signs.');
+}
+
+function signalsCard(a, fs) {
+  const sig = bodySignals(S.logs, fs, a), n = symNames();
+  if (!sig) return '';
+  const names = sig.ids.map((id) => n[id]).filter(Boolean);
+  return `<div class="card signal"><h2>🌱 Your body's signals</h2>
+    <p style="margin:0">${names.map((x) => `<b>${esc(x)}</b>`).join(', ').replace(/, (?=[^,]*$)/, ' and ')} showed up — in your past cycles your period usually followed within about ${plural(sig.maxLead, 'day')}.</p>
+    <p class="small muted" style="margin:6px 0 0">So it may arrive around ${fmt(sig.from)} – ${fmt(sig.to)}. This often beats calendar maths when cycles are irregular.</p></div>`;
 }
 
 function symptomChips(d) {
@@ -203,8 +236,10 @@ function forecastCard(a) {
   if (!fs.length) return '';
   return `<div class="card"><h2>🔮 Heads-up</h2>${fs.filter((f) => n[f.id]).map((f) => {
     const when = f.kind === 'pre' ? `usually starts ~${plural(f.lead, 'day')} before your period` : 'usually comes with your period';
+    const irr = ['irregular', 'somewhat irregular'].includes(a.regularity);
+    const date = irr ? `Watch for it from ~${fmt(addDays(a.windowStart, -f.lead))} (your period window is ${fmt(a.windowStart)} – ${fmt(a.windowEnd)})` : `Expected around ${fmt(f.date)}`;
     return `<div class="fc"><div><b>${esc(n[f.id])}</b> ${when}</div>
-      <div class="small muted">Expected around ${fmt(f.date)} · seen in ${Math.round(f.share * 100)}% of recent cycles</div></div>`;
+      <div class="small muted">${date} · seen in ${Math.round(f.share * 100)}% of recent cycles</div></div>`;
   }).join('')}</div>`;
 }
 
@@ -226,12 +261,13 @@ function recapCard() {
 }
 
 // ------------------------------------------------------------ Rewards
-const myRewards = () => rewards(S.logs, findPeriods(S.logs));
+const myRewards = () => rewards(S.logs, findPeriods(S.logs), todayStr(), S.journal);
 const REWARD_INFO = [
-  ['roses', '🌹', 'Roses', 'One for every day you log anything.'],
+  ['roses', '🌹', 'Roses', 'One for every day you log or journal.'],
   ['bouquets', '💐', 'Bouquets', 'One for every 10 roses.'],
   ['teddies', '🧸', 'Teddy bears', 'One for every 7 days logged in a row.'],
   ['blossoms', '🌸', 'Blossoms', 'One for every cycle logged on at least 80% of its days.'],
+  ['berries', '🍓', 'Berries', 'One for every journal entry.'],
 ];
 
 function gardenCard() {
@@ -250,7 +286,7 @@ function collectionHtml() {
   const shown = Math.min(r.roses, 60);
   return `<h2>${readOnly() ? 'Her' : 'My'} collection</h2>
     <div class="rosebed">${'🌹'.repeat(shown)}${r.roses > shown ? `<span class="small muted"> +${r.roses - shown}</span>` : ''}${r.roses ? '' : '<span class="muted small">Your first rose is one log away.</span>'}</div>
-    ${r.bouquets + r.teddies + r.blossoms ? `<div class="rosebed big">${[['💐', r.bouquets], ['🧸', r.teddies], ['🌸', r.blossoms]].map(([e, k]) =>
+    ${r.bouquets + r.teddies + r.blossoms + r.berries ? `<div class="rosebed big">${[['💐', r.bouquets], ['🧸', r.teddies], ['🌸', r.blossoms], ['🍓', r.berries]].map(([e, k]) =>
       e.repeat(Math.min(k, 24)) + (k > 24 ? `<span class="small muted"> +${k - 24} </span>` : '')).join('')}</div>` : ''}
     ${REWARD_INFO.map(([k, e, l, how]) => `<div class="item"><div><div class="t1">${e} ${l}: ${r[k]}</div><div class="t2">${how}</div></div></div>`).join('')}
     <h3>Next up</h3>
@@ -265,6 +301,7 @@ function celebrate(before, after) {
   const won = after.teddies > before.teddies ? ['🧸', 'Teddy bear earned!', '7 days in a row. Proud of you.']
     : after.blossoms > before.blossoms ? ['🌸', 'Blossom earned!', 'A whole cycle logged.']
     : after.bouquets > before.bouquets ? ['💐', 'Bouquet earned!', `${after.roses} roses collected.`]
+    : after.berries > before.berries ? ['🍓', 'Berry earned!', after.roses > before.roses ? 'And today\'s rose 🌹' : 'Thanks for writing today.']
     : after.roses > before.roses ? ['🌹', 'Rose collected', after.streak > 1 ? `${after.streak} days in a row` : 'See you tomorrow'] : null;
   if (!won) return false;
   const c = $('#celebrate');
@@ -282,7 +319,8 @@ function viewToday() {
     <button data-act="sheet" data-k="flow"><span>🩸</span>Flow</button>
     <button data-act="sheet" data-k="mood"><span>🙂</span>Mood</button>
     <button data-act="sheet" data-k="sym"><span>✨</span>Symptoms</button>
-    <button data-act="sheet" data-k="bad"><span>😣</span>Rough day</button></div>`;
+    <button data-act="sheet" data-k="bad"><span>😣</span>Rough day</button>
+    <button data-tab="journal"><span>📔</span>Journal</button></div>`;
   const flags = a.flags.length ? `<div class="card"><div class="row spread"><h2 style="margin:0">Worth noting</h2>
        <button class="btn ghost sm" data-tab="insights">See insights</button></div>
        ${a.flags.slice(0, 2).map((f) => `<div class="flag ${f.level}">${esc(f.text)}</div>`).join('')}</div>` : '';
@@ -314,7 +352,7 @@ function viewToday() {
     <button class="btn ${S.fullLog ? 'ghost' : ''} block" data-act="toggle-full" style="margin-top:10px">${S.fullLog ? 'Hide full log' : ro ? 'Show full log' : 'Full log (weight, exercise, medicines, notes)'}</button>
     ${full}
   </div>
-  ${gardenCard()}${forecastCard(a)}${recapCard()}${flags}`;
+  ${signalsCard(a, forecasts(S.logs, a.periods, a))}${gardenCard()}${forecastCard(a)}${recapCard()}${flags}`;
 }
 
 // ------------------------------------------------------------- Calendar
@@ -345,7 +383,7 @@ function viewCalendar() {
     </div>
     <div class="cal" style="margin-top:10px">${cells}</div>
     <div class="legend"><span><i style="background:var(--rose)"></i>Period</span><span><i style="background:var(--spot)"></i>Spotting</span>
-      <span><i style="border:2px dashed var(--pred)"></i>Predicted</span>
+      ${['irregular', 'somewhat irregular'].includes(a.regularity) ? '<span><i style="background:var(--window)"></i>Likely window</span>' : '<span><i style="border:2px dashed var(--pred)"></i>Predicted</span>'}
       ${settings().showFertile ? '<span><i style="background:var(--fert)"></i>Est. fertile</span>' : ''}
       <span><i style="background:var(--muted);width:6px;height:6px"></i>Logged</span></div>
     <p class="small muted">Tap a day to view or edit its log.</p>
@@ -353,6 +391,75 @@ function viewCalendar() {
   <div class="card"><h2>Period history</h2>
     ${hist ? `<table class="t"><tr><th>Started</th><th>Lasted</th><th>Cycle length</th></tr>${hist}</table>` : '<p class="muted">No periods logged yet.</p>'}
   </div>`;
+}
+
+// -------------------------------------------------------------- Journal
+// Private writing. Never shared, never in the doctor summary.
+const PROMPTS = [
+  'How does my body feel today?', 'What drained me, and what gave me energy?', 'What am I proud of today?',
+  'What would make tomorrow easier?', 'How did I feel about food today?', 'One thing I want to tell my doctor',
+  'What helped my symptoms today?', 'Something small that made me smile',
+];
+
+function cycleTag(date) {
+  const periods = findPeriods(S.logs), c = cycleDayOf(date, periods);
+  if (!c) return '';
+  const p = periods[c.index], ph = date <= p.end ? 'period' : phaseOf(date, periods) === 'pre' ? 'week before period' : '';
+  return `Cycle day ${c.day}${ph ? ' · ' + ph : ''}`;
+}
+
+function journalListHtml() {
+  const q = (S.jq || '').trim().toLowerCase();
+  const list = S.journal.filter((j) => !q || j.body.toLowerCase().includes(q) || (j.prompt || '').toLowerCase().includes(q));
+  if (!list.length) return `<p class="muted small center pad">${q ? 'No entries match that search.' : 'Your entries will appear here.'}</p>`;
+  let month = '', html = '';
+  for (const j of list) {
+    const m = fmt(j.entry_date, { month: 'long', year: 'numeric' });
+    if (m !== month) { month = m; html += `<h3>${m}</h3>`; }
+    html += `<div class="jentry" data-act="j-edit" data-id="${j.id}" role="button">
+      <div class="row spread"><b>${fmt(j.entry_date, { weekday: 'short', day: 'numeric', month: 'short' })}</b>
+      <span class="small muted">${j.mood ? MOODS[j.mood - 1][0] + ' ' : ''}${cycleTag(j.entry_date)}</span></div>
+      ${j.prompt ? `<div class="small jprompt">${esc(j.prompt)}</div>` : ''}
+      <div class="jbody">${esc(j.body.length > 220 ? j.body.slice(0, 220) + '…' : j.body)}</div></div>`;
+  }
+  return html;
+}
+
+// "Last cycle on this day you wrote…": same cycle day, previous cycle.
+function lastCycleCard() {
+  const periods = findPeriods(S.logs), t = todayStr(), now = cycleDayOf(t, periods);
+  if (!now || now.index < 1) return '';
+  const prev = periods[now.index - 1], target = addDays(prev.start, now.day - 1);
+  const near = S.journal.filter((j) => Math.abs(diffDays(target, j.entry_date)) <= 1 && j.entry_date < periods[now.index].start);
+  if (!near.length) return '';
+  const j = near[0];
+  return `<div class="card memory"><h2>🕰️ Last cycle, around today</h2>
+    <p class="small muted" style="margin:0 0 6px">On cycle day ${now.day} last time (${fmt(j.entry_date)}), you wrote:</p>
+    ${j.prompt ? `<div class="small jprompt">${esc(j.prompt)}</div>` : ''}<div class="jbody">“${esc(j.body.length > 260 ? j.body.slice(0, 260) + '…' : j.body)}”</div></div>`;
+}
+
+function journalComposer() {
+  const j = S.jdraft;
+  return `<div class="card"><h2>📔 ${j.id ? 'Edit entry' : 'New entry'}</h2>
+    <div class="row"><input type="date" class="input" style="margin:0;max-width:170px" data-jfield="entry_date" value="${j.entry_date}" max="${todayStr()}">
+      <span class="small muted">${cycleTag(j.entry_date)}</span></div>
+    <h3>Need a prompt? <span class="muted" style="text-transform:none;font-weight:400">swipe →</span></h3><div class="chips scroll">${PROMPTS.map((p) => `<button class="chip sm ${j.prompt === p ? 'on' : ''}" data-act="j-prompt" data-p="${esc(p)}">${esc(p)}</button>`).join('')}</div>
+    <h3>Mood (optional)</h3>${scaleHtml(j, 'mood', MOODS).replaceAll('data-act="scale"', 'data-act="j-mood"')}
+    <textarea class="input jtext" data-jfield="body" placeholder="${esc(j.prompt || 'Write anything — this is just for you.')}">${esc(j.body)}</textarea>
+    <p class="small muted" style="margin:6px 0">🔒 Only you can ever read your journal, even if you share your tracker.</p>
+    <button class="btn primary block" data-act="j-save">Save entry</button>
+    ${j.id ? `<button class="btn danger block" style="margin-top:8px" data-act="j-del">Delete entry</button><button class="btn ghost block" data-act="j-new">Cancel editing</button>` : ''}</div>`;
+}
+
+function newJournalDraft(date = todayStr()) { return { entry_date: date, body: '', mood: null, prompt: null }; }
+
+function viewJournal() {
+  if (readOnly()) return `<div class="card center pad"><h2>🔒 Private</h2><p class="muted">Journals are only ever visible to their owner, even when a tracker is shared.</p></div>`;
+  S.jdraft ||= newJournalDraft();
+  return `${journalComposer()}${lastCycleCard()}
+    <div class="card"><div class="row spread"><h2 style="margin:0">My entries</h2><span class="small muted">${plural(S.journal.length, 'entry').replace('entrys', 'entries')}</span></div>
+      <input class="input" id="jsearch" type="search" placeholder="Search your journal…" value="${esc(S.jq || '')}" style="margin:10px 0 4px">
+      <div id="jlist">${journalListHtml()}</div></div>`;
 }
 
 // ------------------------------------------------------------- Insights
@@ -496,6 +603,9 @@ function viewInsights() {
       <div class="stat"><b>${a.basedOn ? `${a.shortest}–${a.longest}` : '–'}</b><span>Shortest–longest (days)</span></div>
       <div class="stat"><b>${a.periods.length ? a.typicalPeriod + 'd' : '–'}</b><span>Typical period length</span></div>
       <div class="stat"><b>${a.periods.length}</b><span>Periods logged</span></div></div>
+      <div class="flag tap" style="background:var(--rose-soft);color:var(--ink)" data-tip="${esc(regularityTip(a))}">
+        <b>${{ regular: '🟢 Regular', 'somewhat irregular': '🟡 Somewhat irregular', irregular: '🟠 Irregular', unknown: '⚪ Still learning' }[a.regularity]}</b>
+        ${a.variation != null && a.basedOn >= 3 ? ` · cycles vary by ${a.variation} days · likely range ${a.winLo}–${a.winHi} days` : ' · needs 3 logged cycles'} <span class="muted">ⓘ</span></div>
       <h3>Cycle lengths</h3>${cycleChart(a.cycles)}</div>
     <div class="card"><h2>When symptoms happen</h2>${symptomMap(logs, a)}</div>
     <div class="card"><h2>Mood & energy</h2>${moodChart(logs)}</div>
@@ -567,7 +677,8 @@ function summaryHtml() {
     <h2>Cycle overview</h2>
     <p>Last period started: <b>${a.lastStart ? fmtLong(a.lastStart) : '—'}</b>${a.lastStart ? ` (cycle day ${a.cycleDay})` : ''}<br>
     Typical cycle: <b>${a.basedOn ? a.typical + ' days' : '—'}</b> (median of last ${a.basedOn}), range ${a.basedOn ? `${a.shortest}–${a.longest}` : '—'} days<br>
-    Typical period length: <b>${a.periods.length ? a.typicalPeriod + ' days' : '—'}</b></p>
+    Typical period length: <b>${a.periods.length ? a.typicalPeriod + ' days' : '—'}</b><br>
+    Regularity: <b>${a.regularity}</b>${a.variation != null && a.basedOn >= 3 ? ` (cycle length varies by ${a.variation} days across the last ${a.basedOn} cycles)` : ''}</p>
     ${cyc ? `<table><tr><th>Cycle start</th><th>Cycle length</th><th>Period length</th></tr>${cyc}</table>` : ''}
     ${a.flags.length ? `<h2>Patterns noted</h2><ul>${a.flags.map((f) => `<li>${esc(f.text)}</li>`).join('')}</ul>` : ''}
     <h2>Symptoms (last 6 months, ${plural(st.totalDays, 'logged day')})</h2>
@@ -612,7 +723,7 @@ function viewSettings() {
         <button class="btn sm primary" data-act="sym-add">Add</button></div></div>
 
     <div class="card"><h2>Sharing</h2>
-      ${cloud ? `<p class="small muted">Your tracker is private. Add someone's email to let them <b>view</b> (never edit) it once they sign in to Bloom with that email. Remove them any time.</p>
+      ${cloud ? `<p class="small muted">Your tracker is private. Add someone's email to let them <b>view</b> (never edit) it once they sign in to BerryBloom with that email. Remove them any time.</p>
         ${S.shares.map((x) => `<div class="item"><span>${esc(x.viewer_email)}</span><button class="btn sm danger" data-act="share-del" data-email="${esc(x.viewer_email)}">Stop sharing</button></div>`).join('') || '<p class="muted">Not shared with anyone.</p>'}
         <div class="row" style="margin-top:8px"><input class="input grow" id="shareEmail" type="email" placeholder="their@email.com" style="margin:0">
         <button class="btn" data-act="share-add">Share</button></div>`
@@ -629,11 +740,11 @@ function viewSettings() {
       ${cloud ? '<button class="btn block" data-act="signout">Sign out</button>' : ''}
       <button class="btn ghost block" data-act="privacy">Privacy & disclaimer</button>
       <button class="btn danger block" style="margin-top:8px" data-act="delete-account">${cloud ? 'Delete my account and all data' : 'Erase all data on this device'}</button></div>
-    <p class="small muted center">Bloom is open source · <a href="https://github.com/Ehaan15/berrybloom" id="srcLink" target="_blank" rel="noopener">view the code</a></p>`;
+    <p class="small muted center">BerryBloom is open source · <a href="https://github.com/Ehaan15/berrybloom" id="srcLink" target="_blank" rel="noopener">view the code</a></p>`;
 }
 
 const PRIVACY = `<h2>Privacy & disclaimer</h2>
-  <p><b>Not medical advice.</b> Bloom helps you record and notice patterns. Predictions are estimates, especially with PCOD (Polycystic Ovarian Disease), where cycles can be irregular. It cannot diagnose anything or be used as contraception. Talk to a doctor about any concerns.</p>
+  <p><b>Not medical advice.</b> BerryBloom helps you record and notice patterns. Predictions are estimates, especially with PCOD (Polycystic Ovarian Disease), where cycles can be irregular. It cannot diagnose anything or be used as contraception. Talk to a doctor about any concerns.</p>
   <p><b>This device only:</b> your data stays in this browser on this phone. Clearing browser data deletes it, so export backups.</p>
   <p><b>With an account:</b> data is stored in the app's database (Supabase) and protected so only you can read it, plus anyone whose email you add under Sharing (view only). The app has no ads and no analytics, and data is never sold.</p>
   <p><b>Your control:</b> export everything any time, stop sharing any time, and "Delete my account" permanently erases your account and all its data.</p>
@@ -642,7 +753,7 @@ const PRIVACY = `<h2>Privacy & disclaimer</h2>
 // ---------------------------------------------------------- Auth screens
 function renderWelcome() {
   $('#tabs').hidden = true;
-  $('#view').innerHTML = `<div class="auth"><div class="card hero"><div class="big" style="font-size:30px">Bloom</div>
+  $('#view').innerHTML = `<div class="auth"><div class="card hero"><div class="big" style="font-size:30px">BerryBloom 🍓</div>
     <div class="sub">Track your cycle, symptoms and everything PCOD — your way.</div></div>
     <div class="card"><button class="btn primary block" data-act="choose-cloud">${inviteOnly ? 'Sign in' : 'Sign in / create account'}</button>
     <p class="small muted center">${inviteOnly ? 'Invite-only. Syncs across devices; you can share view-only access.' : 'Syncs across devices; you can share view-only access.'}</p>
@@ -653,14 +764,14 @@ function renderWelcome() {
 
 function renderAuth(msg = '') {
   $('#tabs').hidden = true;
-  $('#view').innerHTML = `<div class="auth"><div class="card"><h2>Sign in to Bloom</h2>
+  $('#view').innerHTML = `<div class="auth"><div class="card"><h2>Sign in to BerryBloom</h2>
     ${msg ? `<div class="banner">${esc(msg)}</div>` : ''}
     <form data-form="auth"><label class="field">Email<input type="email" name="email" required autocomplete="email"></label>
     <label class="field">Password<input type="password" name="password" required minlength="8" autocomplete="current-password"></label>
     <button class="btn primary block" name="mode" value="in">Sign in</button>
     ${inviteOnly ? '' : '<button class="btn block" style="margin-top:8px" name="mode" value="up">Create account</button>'}
     <button class="btn ghost block" name="mode" value="reset" formnovalidate>Forgot password?</button></form>
-    ${inviteOnly ? '<p class="small muted center">Bloom is invite-only. Ask the person who sent you this app for an invite email.</p>' : ''}
+    ${inviteOnly ? '<p class="small muted center">BerryBloom is invite-only. Ask the person who sent you this app for an invite email.</p>' : ''}
     <button class="btn ghost block" data-act="choose-local">Use on this device only instead</button></div></div>`;
 }
 
@@ -743,6 +854,23 @@ document.addEventListener('click', (e) => {
     'sheet-cancel': closeModal,
     'sheet-save': () => guard(async () => { const won = await saveDraft(); S.sheet = null; closeModal(); if (!won) toast('Saved ✓'); render(); }),
     collection: () => openModal(collectionHtml()),
+    'j-prompt': () => { S.jdraft.prompt = S.jdraft.prompt === el.dataset.p ? null : el.dataset.p; render(); $('.jtext')?.focus(); },
+    'j-mood': () => { const v = +el.dataset.v; S.jdraft.mood = S.jdraft.mood === v ? null : v; render(); },
+    'j-edit': () => { S.jdraft = structuredClone(S.journal.find((x) => x.id === el.dataset.id)); render(); window.scrollTo(0, 0); },
+    'j-new': () => { S.jdraft = newJournalDraft(); render(); },
+    'j-save': () => guard(async () => {
+      const j = S.jdraft;
+      if (!j.body.trim()) return toast('Write something first ✍️');
+      const before = myRewards();
+      await store.saveJournal({ id: j.id || newId(), entry_date: j.entry_date, body: j.body.trim(), mood: j.mood || null, prompt: j.prompt || null });
+      S.journal = await store.listJournal(); S.jdraft = newJournalDraft();
+      if (!celebrate(before, myRewards())) toast('Saved ✓');
+      render();
+    }),
+    'j-del': () => guard(async () => {
+      if (!confirm('Delete this journal entry? This cannot be undone.')) return;
+      await store.deleteJournal(S.jdraft.id); S.journal = await store.listJournal(); S.jdraft = newJournalDraft(); toast('Deleted'); render();
+    }),
     'bad-save': () => guard(async () => {
       const note = $('#badNote').value.trim();
       d.mood = 1;
@@ -805,13 +933,13 @@ document.addEventListener('click', (e) => {
     }),
     export: () => {
       const blob = new Blob([JSON.stringify({ app: 'bloom', version: 1, exported: new Date().toISOString(), profile: S.profile,
-        symptoms: S.symptoms, logs: S.logs, meds: S.meds, records: S.records }, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `bloom-backup-${todayStr()}.json`; a.click();
+        symptoms: S.symptoms, logs: S.logs, meds: S.meds, records: S.records, journal: S.journal }, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `berrybloom-backup-${todayStr()}.json`; a.click();
     },
     signout: () => guard(async () => { await store.signOut(); setMode(null); location.reload(); }),
     'delete-account': () => guard(async () => {
       const cloud = store.mode === 'cloud';
-      const word = prompt(`This permanently deletes ${cloud ? 'your account and ' : ''}all your Bloom data. It cannot be undone.\n\nType DELETE to confirm.`);
+      const word = prompt(`This permanently deletes ${cloud ? 'your account and ' : ''}all your BerryBloom data. It cannot be undone.\n\nType DELETE to confirm.`);
       if (word !== 'DELETE') return;
       await store.deleteAccount(); setMode(null); location.reload();
     }),
@@ -821,6 +949,12 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('input', (e) => {
+  if (e.target.dataset.jfield && S.jdraft) {
+    S.jdraft[e.target.dataset.jfield] = e.target.value;
+    if (e.target.dataset.jfield === 'entry_date') render();
+    return;
+  }
+  if (e.target.id === 'jsearch') { S.jq = e.target.value; $('#jlist').innerHTML = journalListHtml(); return; }
   const f = e.target.dataset.field;
   if (f && S.draft) { S.draft[f] = f === 'notes' ? e.target.value : num(e.target.value); S.dirty = true; }
 });
@@ -842,13 +976,14 @@ document.addEventListener('change', (e) => {
   if (t.dataset.change === 'import') {
     return guard(async () => {
       const data = JSON.parse(await t.files[0].text());
-      if (data.app !== 'bloom') throw new Error('Not a Bloom backup file');
+      if (data.app !== 'bloom') throw new Error('Not a BerryBloom backup file'); // id kept as 'bloom' so older backups still import
       if (!confirm(`Import ${data.logs.length} days, ${data.symptoms.length} symptoms, ${data.meds.length} medicines and ${data.records.length} records? Days already logged will be replaced by the backup.`)) return;
       const strip = ({ user_id, created_at, updated_at, ...r }) => r;
       for (const s of data.symptoms) await store.saveSymptom(strip(s));
       for (const m of data.meds) await store.saveMed(strip(m));
       for (const r of data.records) await store.saveRecord(strip(r));
       for (const l of data.logs) await store.saveLog(strip(l));
+      for (const j of data.journal || []) await store.saveJournal(strip(j));
       if (data.profile) await store.saveProfile({ display_name: data.profile.display_name, settings: data.profile.settings || {} });
       toast('Backup imported ✓'); await loadAll();
     });
@@ -871,6 +1006,19 @@ document.addEventListener('submit', (e) => {
         if (r === 'check-email') return renderAuth('Check your email and tap the confirmation link, then sign in here.');
       }
       S.me = await store.signIn(fd.email, fd.password); S.owner = S.me.id; await loadAll();
+    });
+  }
+  if (form.dataset.form === 'firstperiod') {
+    return guard(async () => {
+      const len = Math.max(1, Math.min(15, +fd.len || 5)), t = todayStr();
+      for (let i = 0; i < len; i++) {
+        const d = addDays(fd.start, i);
+        if (d > t) break;
+        const old = logsByDate()[d] || { symptoms: {}, meds_taken: [] };
+        await store.saveLog({ ...old, log_date: d, flow: old.flow && BLEED.has(old.flow) ? old.flow : 'medium' });
+      }
+      S.logs = await store.getLogs(S.owner); setDraft(S.date);
+      toast('Your wheel is ready 🌸 Adjust any day by tapping it'); render();
     });
   }
   if (form.dataset.form === 'setpw') {
