@@ -1,6 +1,7 @@
 // Storage layer. Both stores expose the same methods, so the rest of the
 // app doesn't care whether data lives in Supabase or on this device.
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
+import { SUPABASE_URL, SUPABASE_ANON_KEY, INVITE_ONLY } from './config.js';
+export const inviteOnly = Boolean(INVITE_ONLY);
 
 export const DEFAULT_SYMPTOMS = [
   ['Cramps', 'Body'], ['Bloating', 'Body'], ['Headache', 'Body'], ['Back pain', 'Body'],
@@ -64,8 +65,13 @@ class LocalStore {
 class SupabaseStore {
   mode = 'cloud';
   async init() {
+    // Invite and password-reset emails link back here with "type=invite" or
+    // "type=recovery" in the address. Note it before Supabase reads the link,
+    // so the app knows to ask this person to choose a password.
+    this.needsPassword = /type=(invite|recovery)/.test(location.hash);
     const { createClient } = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');
     this.sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    this.sb.auth.onAuthStateChange((event) => { if (event === 'PASSWORD_RECOVERY') this.needsPassword = true; });
     const { data } = await this.sb.auth.getSession();
     this.me = data.session ? { id: data.session.user.id, email: data.session.user.email } : null;
     if (this.me) await this.#ensureSetup();
@@ -86,6 +92,16 @@ class SupabaseStore {
     return data.session ? 'signed-in' : 'check-email';
   }
   async signOut() { await this.sb.auth.signOut(); this.me = null; }
+  async setPassword(password) {
+    const { error } = await this.sb.auth.updateUser({ password });
+    if (error) throw error;
+    this.needsPassword = false;
+    history.replaceState(null, '', location.pathname); // tidy the link out of the address bar
+  }
+  async sendPasswordReset(email) {
+    const { error } = await this.sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+    if (error) throw error;
+  }
   async deleteAccount() {
     const { error } = await this.sb.rpc('delete_my_account');
     if (error) throw error;

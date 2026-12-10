@@ -67,7 +67,15 @@ Open <http://localhost:8000>. With `js/config.js` empty, the app runs in **"this
 
 This is where the "confirm your email" link sends people back to. Keep **Authentication → Providers → Email → Confirm email** turned **on**: sharing works by email address, so emails must be verified.
 
-### 7. Install on a phone
+### 7. Invite people (invite-only mode)
+`INVITE_ONLY` in `js/config.js` is `true`, which hides "Create account" in the app. To lock it for real:
+1. **Authentication → Sign In / Providers** → turn **off** "Allow new users to sign up". Now the database refuses any sign-up that wasn't invited, even if someone edits the app's code.
+2. To add someone: **Authentication → Users → Add user → Send invitation** → type their email.
+3. They get an email, tap the link, land in Bloom and choose a password. Done.
+
+"Forgot password?" on the sign-in screen emails a reset link that works the same way.
+
+### 8. Install on a phone
 Open the link → **Android Chrome:** menu ⋮ → *Add to Home screen*. **iPhone Safari:** Share → *Add to Home Screen*.
 
 ### Updating the app

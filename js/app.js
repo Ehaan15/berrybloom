@@ -1,5 +1,5 @@
 // Bloom — the screens and what happens when you tap things.
-import { cloudAvailable, getMode, setMode, makeStore, newId } from './store.js';
+import { cloudAvailable, inviteOnly, getMode, setMode, makeStore, newId } from './store.js';
 import { analyse, dayStatus, symptomStats, phaseOf, addDays, diffDays, todayStr, BLEED } from './cycle.js';
 
 const $ = (s) => document.querySelector(s);
@@ -30,6 +30,8 @@ const logsByDate = () => Object.fromEntries(S.logs.map((l) => [l.log_date, l]));
 // ------------------------------------------------------------------ boot
 async function boot() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  // Arriving from an email link (invite, confirm, password reset) means "use an account".
+  if (cloudAvailable && /access_token|type=(invite|recovery|signup)/.test(location.hash)) setMode('cloud');
   const mode = getMode();
   if (!mode) return renderWelcome();
   store = makeStore(mode);
@@ -41,6 +43,7 @@ async function boot() {
     return;
   }
   if (!S.me) return renderAuth();
+  if (store.needsPassword) return renderSetPassword();
   S.owner = S.me.id;
   await loadAll();
 }
@@ -408,8 +411,8 @@ function renderWelcome() {
   $('#tabs').hidden = true;
   $('#view').innerHTML = `<div class="auth"><div class="card hero"><div class="big" style="font-size:30px">Bloom</div>
     <div class="sub">Track your cycle, symptoms and everything PCOD — your way.</div></div>
-    <div class="card"><button class="btn primary block" data-act="choose-cloud">Sign in / create account</button>
-    <p class="small muted center">Syncs across devices; you can share view-only access.</p>
+    <div class="card"><button class="btn primary block" data-act="choose-cloud">${inviteOnly ? 'Sign in' : 'Sign in / create account'}</button>
+    <p class="small muted center">${inviteOnly ? 'Invite-only. Syncs across devices; you can share view-only access.' : 'Syncs across devices; you can share view-only access.'}</p>
     <button class="btn block" data-act="choose-local">Use on this device only</button>
     <p class="small muted center">No account. Data never leaves this phone.</p>
     <button class="btn ghost block" data-act="privacy">Privacy & disclaimer</button></div></div>`;
@@ -422,8 +425,21 @@ function renderAuth(msg = '') {
     <form data-form="auth"><label class="field">Email<input type="email" name="email" required autocomplete="email"></label>
     <label class="field">Password<input type="password" name="password" required minlength="8" autocomplete="current-password"></label>
     <button class="btn primary block" name="mode" value="in">Sign in</button>
-    <button class="btn block" style="margin-top:8px" name="mode" value="up">Create account</button></form>
+    ${inviteOnly ? '' : '<button class="btn block" style="margin-top:8px" name="mode" value="up">Create account</button>'}
+    <button class="btn ghost block" name="mode" value="reset" formnovalidate>Forgot password?</button></form>
+    ${inviteOnly ? '<p class="small muted center">Bloom is invite-only. Ask the person who sent you this app for an invite email.</p>' : ''}
     <button class="btn ghost block" data-act="choose-local">Use on this device only instead</button></div></div>`;
+}
+
+// Shown after tapping an invite or password-reset email link.
+function renderSetPassword(msg = '') {
+  $('#tabs').hidden = true;
+  $('#view').innerHTML = `<div class="auth"><div class="card"><h2>Choose your password</h2>
+    <p class="small muted">Signed in as ${esc(S.me.email)}. Pick a password for next time.</p>
+    ${msg ? `<div class="banner">${esc(msg)}</div>` : ''}
+    <form data-form="setpw"><label class="field">New password (8+ characters)<input type="password" name="pw" required minlength="8" autocomplete="new-password"></label>
+    <label class="field">Type it again<input type="password" name="pw2" required minlength="8" autocomplete="new-password"></label>
+    <button class="btn primary block">Save password</button></form></div></div>`;
 }
 
 // ----------------------------------------------------------- UI helpers
@@ -588,12 +604,21 @@ document.addEventListener('submit', (e) => {
   if (form.dataset.form === 'auth') {
     const mode = e.submitter?.value;
     return guard(async () => {
+      if (mode === 'reset') {
+        if (!/^\S+@\S+\.\S+$/.test(fd.email || '')) return renderAuth('Type your email first, then tap "Forgot password?".');
+        await store.sendPasswordReset(fd.email);
+        return renderAuth('If that email has an account, a reset link is on its way.');
+      }
       if (mode === 'up') {
         const r = await store.signUp(fd.email, fd.password);
         if (r === 'check-email') return renderAuth('Check your email and tap the confirmation link, then sign in here.');
       }
       S.me = await store.signIn(fd.email, fd.password); S.owner = S.me.id; await loadAll();
     });
+  }
+  if (form.dataset.form === 'setpw') {
+    if (fd.pw !== fd.pw2) return renderSetPassword("The two passwords don't match.");
+    return guard(async () => { await store.setPassword(fd.pw); S.owner = S.me.id; toast('Password saved ✓'); await loadAll(); });
   }
   if (form.dataset.form === 'med') {
     return guard(async () => {

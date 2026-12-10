@@ -1,6 +1,6 @@
 // Service worker: lets the app open offline and be installed on a phone.
 // Bump VERSION whenever you change files so phones fetch the new copy.
-const VERSION = 'bloom-v1';
+const VERSION = 'bloom-v2';
 const SHELL = ['./', 'index.html', 'css/style.css', 'js/app.js', 'js/cycle.js', 'js/store.js', 'js/config.js',
   'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 
