@@ -172,3 +172,21 @@ begin
 end $$;
 revoke all on function public.delete_my_account() from public, anon;
 grant execute on function public.delete_my_account() to authenticated;
+
+-- ---------- Explicit access grants -----------------------------------
+-- The project was created with "Grant API access to new tables
+-- automatically" switched OFF, so nothing is reachable unless granted here.
+-- Only signed-in users ("authenticated") get table access, and Row Level
+-- Security above still limits them to their own rows (or rows shared with
+-- them). People who aren't signed in ("anon") get nothing at all.
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on
+  public.profiles, public.symptoms, public.daily_logs, public.medications,
+  public.health_records, public.journal_entries, public.shares
+  to authenticated;
+revoke all on
+  public.profiles, public.symptoms, public.daily_logs, public.medications,
+  public.health_records, public.journal_entries, public.shares
+  from anon;
+grant execute on function public.is_shared_with_me(uuid) to authenticated;
+revoke all on function public.is_shared_with_me(uuid) from public, anon;
