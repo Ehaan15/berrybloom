@@ -256,3 +256,39 @@ svg.chart rect.tap:active, .symrow.tap:active { opacity: .7; }
 [data-theme="midnight"] { --window: #6a3560; }
 .ring .seg.window { stroke-dasharray: 3 2; }
 .topbar h1 { display: flex; align-items: center; gap: 8px; } .topbar .logo { border-radius: 8px; }
+
+/* ===================== Desktop / laptop layout =====================
+   Phones keep the single column + bottom tabs. On wide screens:
+   a navigation rail on the left, cards flow into two columns,
+   and pop-ups open as centred dialogs instead of bottom sheets. */
+@media (hover: hover) {
+  .btn:hover, .chip:hover, .quick button:hover, .iconbtn:hover, #gear:hover { filter: brightness(0.96); }
+  .tabs button:hover { color: var(--rose); }
+  .cal button:not(:disabled):hover { box-shadow: inset 0 0 0 2px var(--pred); }
+  .jentry:hover { background: var(--bg); }
+}
+@media (min-width: 900px) {
+  #app { max-width: 1180px; padding: 0 28px 28px 124px; }
+  .topbar { padding: 22px 6px 8px; }
+  .topbar h1 { font-size: 26px; }
+  .tabs { top: 0; bottom: 0; left: 0; right: auto; width: 96px; flex-direction: column; justify-content: flex-start;
+    gap: 4px; padding: 96px 0 0; border-top: none; border-right: 1px solid var(--line); }
+  .tabs button { flex: 0 0 auto; max-width: none; width: 100%; padding: 12px 0; font-size: 12.5px; }
+  .tabs button span svg { width: 24px; height: 24px; }
+  main { column-count: 2; column-gap: 22px; padding: 6px 6px 20px; }
+  main > * { break-inside: avoid; }
+  main > .card:first-child { margin-top: 0; }
+  main > .rangebar { column-span: all; margin-bottom: 8px; }
+  main:has(.auth), main:has(> .pad) { column-count: 1; }
+  .ringwrap { width: 340px; }
+  .modal { align-items: center; }
+  .sheet { border-radius: 20px; max-width: 600px; max-height: 86vh; padding: 22px 22px 22px; }
+  .tip { bottom: 24px; }
+  .toast { bottom: 28px; }
+}
+@media (min-width: 1500px) {
+  #app { max-width: 1500px; }
+  main { column-count: 3; }
+}
+.gcounts { grid-template-columns: repeat(5, 1fr); gap: 5px; }
+.gcounts .ge { font-size: 22px; } .gcounts small { font-size: 10px; }
