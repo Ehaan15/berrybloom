@@ -75,7 +75,10 @@ function setDraft(date) {
 function render() {
   document.querySelectorAll('#tabs button, #gear').forEach((b) => b.classList.toggle('active', b.dataset.tab === S.tab));
   const views = { today: viewToday, calendar: viewCalendar, journal: viewJournal, insights: viewInsights, health: viewHealth, settings: viewSettings };
-  $('#view').innerHTML = views[S.tab]();
+  const onboarding = needsOnboarding();
+  $('#tabs').hidden = onboarding; $('#gear').hidden = onboarding;
+  $('#view').innerHTML = onboarding ? viewOnboarding() : views[S.tab]();
+  $('#avatar').textContent = (firstName()[0] || '🙂').toUpperCase();
   if (S.sheet) $('#sheet').innerHTML = sheetHtml(S.sheet);
   document.documentElement.dataset.theme = settings().theme || 'rose';
   renderViewing();
@@ -87,6 +90,45 @@ function renderViewing() {
     ...S.shared.map((p) => `<option value="${p.id}" ${p.id === S.owner ? 'selected' : ''}>${esc(p.name)} (view only)</option>`)];
   $('#viewing').innerHTML = `<select data-change="viewing" aria-label="Whose tracker">${opts.join('')}</select>`;
 }
+
+// -------------------------------------------------------------- Profile
+// Stored in profiles.display_name + profiles.settings.profile (no extra tables).
+const PCOD_STATUS = [['diagnosed', 'Diagnosed with PCOD / PCOS'], ['suspected', 'Suspected / being checked'], ['no', 'No'], ['private', 'Prefer not to say']];
+const GOALS = [['cycle', 'Understand my cycle'], ['symptoms', 'Manage symptoms'], ['meds', 'Track medicines'], ['doctor', 'Prepare for doctor visits'],
+  ['mood', 'Mood & mental wellbeing'], ['ttc', 'Trying to conceive']];
+const myProfile = () => settings().profile || {};
+const firstName = () => (S.profile.display_name || '').trim().split(/\s+/)[0] || '';
+function ageFrom(bday) {
+  if (!bday) return null;
+  const t = todayStr();
+  let age = +t.slice(0, 4) - +bday.slice(0, 4);
+  if (t.slice(5) < bday.slice(5)) age--;
+  return age >= 0 && age < 120 ? age : null;
+}
+function greeting() {
+  const h = new Date().getHours(), n = firstName();
+  return `${h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'}${n ? ', ' + esc(n) : ''} 🌸`;
+}
+
+function profileFields(first) {
+  const p = myProfile(), goals = new Set(p.goals || []), age = ageFrom(p.birthday);
+  return `<label class="field">What should we call you? <b style="color:var(--rose)">*</b><input name="display_name" required maxlength="40" autocomplete="given-name" value="${esc(S.profile.display_name)}" placeholder="Your name"></label>
+    <label class="field">Birthday <span class="muted">(optional${age != null ? ` · ${age} years old` : ''})</span><input type="date" name="birthday" max="${todayStr()}" value="${p.birthday || ''}"></label>
+    <label class="field">Do you have PCOD / PCOS? <span class="muted">(optional)</span><select name="pcod">
+      <option value="">—</option>${PCOD_STATUS.map(([k, l]) => `<option value="${k}" ${p.pcod === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <div class="field">What would you like help with? <span class="muted">(pick any)</span>
+      <div class="chips" style="margin-top:6px">${GOALS.map(([k, l]) => `<label class="chip ${goals.has(k) ? 'on' : ''}"><input type="checkbox" name="goals" value="${k}" ${goals.has(k) ? 'checked' : ''} hidden>${l}</label>`).join('')}</div></div>
+    <label class="field">Height in cm <span class="muted">(optional, for the doctor summary)</span><input type="number" name="height_cm" min="100" max="230" inputmode="numeric" value="${p.height_cm || ''}"></label>
+    <p class="small muted" style="margin:6px 0 10px">🔒 ${store.mode === 'cloud' ? 'Saved privately to your account.' : 'Saved only on this device.'} Only your name is required.${first ? ' You can change all of this later.' : ''}</p>`;
+}
+
+function viewOnboarding() {
+  return `<div class="auth"><div class="card hero"><div class="big" style="font-size:28px">Welcome to BerryBloom 🍓</div>
+      <div class="sub">Let's set up your profile so the app fits you.</div></div>
+    <div class="card"><h2>Create your profile</h2><form data-form="profile" data-first="1">${profileFields(true)}
+      <button class="btn primary block">Continue</button></form></div></div>`;
+}
+const needsOnboarding = () => S.me && !readOnly() && !settings().onboarded && !S.profile.display_name;
 
 // ---------------------------------------------------------------- Today
 const symNames = () => Object.fromEntries(S.symptoms.map((s) => [s.id, s.name]));
@@ -105,7 +147,7 @@ function cycleRing(a) {
     let segs = '';
     for (let i = 1; i <= 28; i++) segs += `<path class="seg future" d="${arcPath(108, (i - 1) * (360 / 28) + 0.9, i * (360 / 28) - 0.9)}" style="animation-delay:${i * 12}ms"/>`;
     return `<div class="card ringcard"><div class="ringwrap"><svg viewBox="0 0 260 260" class="ring" aria-hidden="true">${segs}</svg>
-      <div class="ringcenter"><div class="small muted">${name ? `Hi ${esc(name)} 🌸` : 'Welcome 🌸'}</div><div class="ringday" style="font-size:30px">Your wheel</div>
+      <div class="ringcenter"><div class="small muted">${greeting()}</div><div class="ringday" style="font-size:30px">Your wheel</div>
       <div class="small muted">fills in once you add your last period</div></div></div>
       ${readOnly() ? '<p class="muted center">No periods logged yet.</p>' : `<form data-form="firstperiod" class="firstp">
         <label class="field">When did your last period start?<input type="date" name="start" required max="${t}" value="${addDays(t, -14)}"></label>
@@ -151,7 +193,7 @@ function cycleRing(a) {
   return `<div class="card ringcard">
     <div class="ringwrap"><svg viewBox="0 0 260 260" class="ring" role="img" aria-label="Cycle ring">${segs}
       <circle cx="${mx}" cy="${my}" r="11" class="marker"/></svg>
-      <div class="ringcenter"><div class="small muted">${name ? esc(name) + "'s cycle" : 'Your cycle'}</div>
+      <div class="ringcenter"><div class="small muted">${readOnly() ? (name ? esc(name) + "'s cycle" : 'Their cycle') : greeting()}</div>
         <div class="ringday">Day ${a.cycleDay}</div><div class="ringsub">${sub}</div><div class="small muted">${small}</div>
         ${readOnly() ? '' : '<button class="ringedit" data-act="edit-periods-open">✏️ Edit period days</button>'}</div></div>
     <div class="legend center" style="justify-content:center"><span><i style="background:var(--rose)"></i>Period</span>
@@ -682,7 +724,13 @@ function summaryHtml() {
   const weights = recentLogs.filter((l) => l.weight_kg != null);
   const cyc = a.cycles.slice(-8).map((c) => `<tr><td>${fmt(c.start, { day: 'numeric', month: 'short', year: 'numeric' })}</td><td>${c.length} days</td><td>${c.periodLength} days</td></tr>`).join('');
   return `<h1>Menstrual & PCOD summary${S.profile.display_name ? ' — ' + esc(S.profile.display_name) : ''}</h1>
-    <p>Generated ${fmtLong(todayStr())} from self-tracked data.</p>
+    <p>Generated ${fmtLong(todayStr())} from self-tracked data.${(() => {
+      const p = myProfile(), age = ageFrom(p.birthday), bits = [];
+      if (age != null) bits.push(`Age ${age}`);
+      if (p.pcod && p.pcod !== 'private') bits.push(`PCOD/PCOS: ${{ diagnosed: 'diagnosed', suspected: 'suspected / being checked', no: 'not diagnosed' }[p.pcod]}`);
+      if (p.height_cm) bits.push(`Height ${p.height_cm} cm`);
+      return bits.length ? '<br>' + bits.join(' · ') : '';
+    })()}</p>
     <h2>Cycle overview</h2>
     <p>Last period started: <b>${a.lastStart ? fmtLong(a.lastStart) : '—'}</b>${a.lastStart ? ` (cycle day ${a.cycleDay})` : ''}<br>
     Typical cycle: <b>${a.basedOn ? a.typical + ' days' : '—'}</b> (median of last ${a.basedOn}), range ${a.basedOn ? `${a.shortest}–${a.longest}` : '—'} days<br>
@@ -712,8 +760,11 @@ function viewSettings() {
     <select class="input" data-sym="${x.id}" data-k="category">${CATEGORIES.map((c) => `<option ${c === x.category ? 'selected' : ''}>${c}</option>`).join('')}</select>
     <input type="checkbox" ${x.active ? 'checked' : ''} data-sym="${x.id}" data-k="active" title="Show in daily log" aria-label="Show">
     <button class="btn sm danger" data-act="sym-del" data-id="${x.id}" aria-label="Delete">✕</button></div>`).join('');
-  return `<div class="card"><h2>Profile</h2>
-      <label class="field">Your name<input data-set="display_name" value="${esc(S.profile.display_name)}" placeholder="Shown on the home screen and doctor summary"></label>
+  return `<div class="card"><div class="row" style="gap:12px;margin-bottom:6px"><div class="bigavatar">${esc((firstName()[0] || '🙂').toUpperCase())}</div>
+        <div><h2 style="margin:0">My profile</h2><div class="small muted">${esc(S.profile.display_name || 'No name yet')}${ageFrom(myProfile().birthday) != null ? ' · ' + ageFrom(myProfile().birthday) : ''}${S.me?.email ? ' · ' + esc(S.me.email) : ''}</div></div></div>
+      <form data-form="profile">${profileFields(false)}<button class="btn primary block">Save profile</button></form></div>
+
+    <div class="card"><h2>Cycle & display</h2>
       <div class="grid2"><label class="field">Usual cycle (days)<input type="number" min="15" max="90" data-set="defaultCycle" value="${s.defaultCycle || 28}"></label>
       <label class="field">Usual period (days)<input type="number" min="1" max="15" data-set="defaultPeriod" value="${s.defaultPeriod || 5}"></label></div>
       <p class="small muted">Only used until 2 periods are logged; after that the app learns from your own data.</p>
@@ -721,7 +772,7 @@ function viewSettings() {
         `<option value="${k}" ${(s.theme || 'rose') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="switch"><span>Show estimated fertile window<br><span class="small muted">Ovulation is harder to predict with PCOD, so this is a rough guess.</span></span>
         <input type="checkbox" data-set="showFertile" ${s.showFertile ? 'checked' : ''}></label>
-      <button class="btn primary block" data-act="save-profile">Save profile</button></div>
+      <button class="btn primary block" data-act="save-profile">Save</button></div>
 
     <div class="card"><h2>My symptom list</h2>
       <p class="small muted">Rename, regroup, hide (untick) or delete. Changes save automatically.</p>
@@ -761,7 +812,7 @@ const PRIVACY = `<h2>Privacy & disclaimer</h2>
 
 // ---------------------------------------------------------- Auth screens
 function renderWelcome() {
-  $('#tabs').hidden = true;
+  $('#tabs').hidden = true; $('#gear').hidden = true;
   $('#view').innerHTML = `<div class="auth"><div class="card hero"><div class="big" style="font-size:30px">BerryBloom 🍓</div>
     <div class="sub">Track your cycle, symptoms and everything PCOD — your way.</div></div>
     <div class="card"><button class="btn primary block" data-act="choose-cloud">${inviteOnly ? 'Sign in' : 'Sign in / create account'}</button>
@@ -772,7 +823,7 @@ function renderWelcome() {
 }
 
 function renderAuth(msg = '') {
-  $('#tabs').hidden = true;
+  $('#tabs').hidden = true; $('#gear').hidden = true;
   $('#view').innerHTML = `<div class="auth"><div class="card"><h2>Sign in to BerryBloom</h2>
     ${msg ? `<div class="banner">${esc(msg)}</div>` : ''}
     <form data-form="auth"><label class="field">Email<input type="email" name="email" required autocomplete="email"></label>
@@ -786,7 +837,7 @@ function renderAuth(msg = '') {
 
 // Shown after tapping an invite or password-reset email link.
 function renderSetPassword(msg = '') {
-  $('#tabs').hidden = true;
+  $('#tabs').hidden = true; $('#gear').hidden = true;
   $('#view').innerHTML = `<div class="auth"><div class="card"><h2>Choose your password</h2>
     <p class="small muted">Signed in as ${esc(S.me.email)}. Pick a password for next time.</p>
     ${msg ? `<div class="banner">${esc(msg)}</div>` : ''}
@@ -930,11 +981,10 @@ document.addEventListener('click', (e) => {
     print: () => { $('#print-area').innerHTML = summaryHtml(); window.print(); },
     'save-profile': () => guard(async () => {
       const get = (k) => document.querySelector(`[data-set="${k}"]`);
-      S.profile.display_name = get('display_name').value.trim();
       S.profile.settings = { ...settings(), defaultCycle: num(get('defaultCycle').value) || 28,
         defaultPeriod: num(get('defaultPeriod').value) || 5, showFertile: get('showFertile').checked, theme: get('theme').value };
       await store.saveProfile({ display_name: S.profile.display_name, settings: S.profile.settings });
-      toast('Profile saved ✓'); render();
+      toast('Saved ✓'); render();
     }),
     'sym-add': () => guard(async () => {
       const name = $('#newSym').value.trim(); if (!name) return;
@@ -984,6 +1034,7 @@ document.addEventListener('input', (e) => {
 
 document.addEventListener('change', (e) => {
   const t = e.target;
+  if (t.name === 'goals') { t.closest('.chip').classList.toggle('on', t.checked); return; }
   if (t.dataset.sym) {
     return guard(async () => {
       const s = S.symptoms.find((x) => x.id === t.dataset.sym);
@@ -1029,6 +1080,19 @@ document.addEventListener('submit', (e) => {
         if (r === 'check-email') return renderAuth('Check your email and tap the confirmation link, then sign in here.');
       }
       S.me = await store.signIn(fd.email, fd.password); S.owner = S.me.id; await loadAll();
+    });
+  }
+  if (form.dataset.form === 'profile') {
+    return guard(async () => {
+      const name = (fd.display_name || '').trim();
+      if (!name) return toast('Please add your name');
+      const profile = { birthday: fd.birthday || null, pcod: fd.pcod || null, height_cm: num(fd.height_cm),
+        goals: [...form.querySelectorAll('input[name="goals"]:checked')].map((x) => x.value) };
+      S.profile.display_name = name;
+      S.profile.settings = { ...settings(), profile, onboarded: true };
+      await store.saveProfile({ display_name: name, settings: S.profile.settings });
+      toast(form.dataset.first ? `Nice to meet you, ${name.split(/\s+/)[0]} 🌸` : 'Profile saved ✓');
+      S.tab = form.dataset.first ? 'today' : S.tab; render(); window.scrollTo(0, 0);
     });
   }
   if (form.dataset.form === 'firstperiod') {

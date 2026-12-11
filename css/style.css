@@ -311,3 +311,11 @@ svg.chart rect.tap:active, .symrow.tap:active { opacity: .7; }
 .ringedit { pointer-events: auto; margin-top: 8px; border: none; background: var(--rose-soft); color: var(--rose); border-radius: 999px;
   padding: 6px 12px; font-size: 12.5px; font-weight: 650; cursor: pointer; }
 .ringedit:active { transform: scale(.95); }
+
+/* Profile button + onboarding */
+#gear { font-weight: 750; font-size: 17px; background: var(--rose); color: var(--rose-ink); box-shadow: 0 0 0 3px var(--rose-soft); }
+#gear.active { box-shadow: 0 0 0 3px var(--rose); }
+.bigavatar { width: 52px; height: 52px; border-radius: 50%; background: var(--rose); color: var(--rose-ink); display: grid; place-items: center;
+  font-size: 24px; font-weight: 750; flex: 0 0 auto; }
+label.chip { user-select: none; }
+div.field { display: block; margin: 10px 0; font-size: 14px; color: var(--muted); }
