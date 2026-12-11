@@ -22,7 +22,7 @@ let store;
 const S = {
   me: null, owner: null, tab: 'today', date: todayStr(), month: todayStr().slice(0, 7),
   profile: { settings: {} }, symptoms: [], logs: [], meds: [], records: [], shares: [], shared: [],
-  draft: null, dirty: false, sheet: null, fullLog: false, allSyms: false, range: '6m', journal: [], jdraft: null, jq: '',
+  draft: null, dirty: false, sheet: null, fullLog: false, allSyms: false, range: '6m', journal: [], jdraft: null, jq: '', editPeriods: false,
 };
 const readOnly = () => S.me && S.owner !== S.me.id;
 const settings = () => S.profile.settings || {};
@@ -152,7 +152,8 @@ function cycleRing(a) {
     <div class="ringwrap"><svg viewBox="0 0 260 260" class="ring" role="img" aria-label="Cycle ring">${segs}
       <circle cx="${mx}" cy="${my}" r="11" class="marker"/></svg>
       <div class="ringcenter"><div class="small muted">${name ? esc(name) + "'s cycle" : 'Your cycle'}</div>
-        <div class="ringday">Day ${a.cycleDay}</div><div class="ringsub">${sub}</div><div class="small muted">${small}</div></div></div>
+        <div class="ringday">Day ${a.cycleDay}</div><div class="ringsub">${sub}</div><div class="small muted">${small}</div>
+        ${readOnly() ? '' : '<button class="ringedit" data-act="edit-periods-open">✏️ Edit period days</button>'}</div></div>
     <div class="legend center" style="justify-content:center"><span><i style="background:var(--rose)"></i>Period</span>
       ${irregular ? '<span><i style="background:var(--window)"></i>Likely window</span>' : '<span><i style="background:var(--pre)"></i>Week before</span>'}
       ${a.cycleDay > (irregular ? a.winHi : a.typical) ? '<span><i style="background:var(--warn)"></i>Longer than usual</span>' : ''}
@@ -368,14 +369,22 @@ function viewCalendar() {
     if (i >= 35 && d.slice(0, 7) !== S.month) break;
     const cls = [dayStatus(d, a, lb, settings().showFertile), d.slice(0, 7) !== S.month ? 'out' : '',
       d === t ? 'today' : '', d === S.date ? 'sel' : '', lb[d] ? 'logged' : ''].join(' ');
-    cells += `<button class="${cls}" data-act="cal-day" data-d="${d}" ${d > t ? 'disabled' : ''}>${+d.slice(8)}</button>`;
+    const isP = lb[d] && BLEED.has(lb[d].flow);
+    cells += S.editPeriods
+      ? `<button class="${cls} editing${isP ? ' on' : ''}" data-act="toggle-period" data-d="${d}" ${d > t ? 'disabled' : ''} aria-pressed="${isP}">${+d.slice(8)}${isP ? '<b class="tick">✓</b>' : ''}</button>`
+      : `<button class="${cls}" data-act="cal-day" data-d="${d}" ${d > t ? 'disabled' : ''}>${+d.slice(8)}</button>`;
   }
   const hist = [...a.periods].reverse().slice(0, 12).map((p) => {
     const next = a.periods[a.periods.indexOf(p) + 1];
     return `<tr><td>${fmt(p.start, { day: 'numeric', month: 'short', year: 'numeric' })}</td><td>${plural(p.length, 'day')}</td>
       <td>${next ? plural(diffDays(p.start, next.start), 'day') : '<span class="muted">current</span>'}</td></tr>`;
   }).join('');
-  return `<div class="card">
+  const ro = readOnly();
+  const editBar = ro ? '' : S.editPeriods
+    ? `<div class="editbar"><div><b>✏️ Editing period days</b><div class="small">Tap days to mark or unmark them as period days. Use ‹ › for other months.</div></div>
+        <button class="btn primary sm" data-act="edit-periods">Done</button></div>`
+    : `<button class="btn block" data-act="edit-periods" style="margin-bottom:10px">✏️ Edit period days</button>`;
+  return `<div class="card">${editBar}
     <div class="datebar">
       <button class="iconbtn" data-act="month" data-n="-1" aria-label="Previous month">‹</button>
       <div class="label">${fmt(first, { month: 'long', year: 'numeric' })}</div>
@@ -386,7 +395,7 @@ function viewCalendar() {
       ${['irregular', 'somewhat irregular'].includes(a.regularity) ? '<span><i style="background:var(--window)"></i>Likely window</span>' : '<span><i style="border:2px dashed var(--pred)"></i>Predicted</span>'}
       ${settings().showFertile ? '<span><i style="background:var(--fert)"></i>Est. fertile</span>' : ''}
       <span><i style="background:var(--muted);width:6px;height:6px"></i>Logged</span></div>
-    <p class="small muted">Tap a day to view or edit its log.</p>
+    ${S.editPeriods ? '' : '<p class="small muted">Tap a day to view or edit its log.</p>'}
   </div>
   <div class="card"><h2>Period history</h2>
     ${hist ? `<table class="t"><tr><th>Started</th><th>Lasted</th><th>Cycle length</th></tr>${hist}</table>` : '<p class="muted">No periods logged yet.</p>'}
@@ -891,6 +900,20 @@ document.addEventListener('click', (e) => {
       const [y, m] = S.month.split('-').map(Number), dt = new Date(Date.UTC(y, m - 1 + +el.dataset.n, 1));
       S.month = dt.toISOString().slice(0, 7); render();
     },
+    'edit-periods-open': () => { S.editPeriods = true; S.tab = 'calendar'; S.month = (analyse(S.logs, settings()).lastStart || todayStr()).slice(0, 7); render(); window.scrollTo(0, 0); },
+    'edit-periods': () => {
+      S.editPeriods = !S.editPeriods;
+      if (!S.editPeriods) toast('Cycle updated ✓ Predictions recalculated');
+      render();
+    },
+    'toggle-period': () => guard(async () => {
+      const d = el.dataset.d, old = logsByDate()[d];
+      const log = { log_date: d, symptoms: {}, meds_taken: [], notes: '', mood: null, energy: null, sleep_hours: null, weight_kg: null, exercise_min: null, ...(old || {}) };
+      delete log.user_id; delete log.updated_at;
+      log.flow = BLEED.has(log.flow) ? null : (old?.flow === 'spotting' ? 'light' : 'medium');
+      if (emptyLog(log)) await store.deleteLog(d); else await store.saveLog(log);
+      S.logs = await store.getLogs(S.owner); setDraft(S.date); render();
+    }),
     'cal-day': () => { if (S.dirty && !confirm('Leave without saving changes?')) return; setDraft(el.dataset.d); S.fullLog = true; S.tab = 'today'; render(); window.scrollTo(0, 0); },
     'med-edit': () => medForm(el.dataset.id),
     'rec-edit': () => recForm(el.dataset.id),
