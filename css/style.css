@@ -292,3 +292,11 @@ svg.chart rect.tap:active, .symrow.tap:active { opacity: .7; }
 }
 .gcounts { grid-template-columns: repeat(5, 1fr); gap: 5px; }
 .gcounts .ge { font-size: 22px; } .gcounts small { font-size: 10px; }
+
+/* Fill wide screens: as many ~360px columns as fit, instead of a fixed cap. */
+@media (min-width: 900px) {
+  #app { max-width: 2200px; }
+  main { column-count: auto; column-width: 340px; column-gap: 20px; }
+  .ringwrap { width: min(360px, 100%); }
+}
+@media (min-width: 1500px) { #app { max-width: 2200px; } main { column-count: auto; } }
