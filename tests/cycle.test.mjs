@@ -104,3 +104,13 @@ test('PCOD-aware window, regularity and body signals', () => {
   const sig = bodySignals(l2, forecasts(l2, a2.periods, a2, '2026-05-19'), a2, '2026-05-19');
   assert.deepEqual(sig.ids, ['acne']); assert.equal(sig.to, '2026-05-22');
 });
+
+test('roses only for days logged on the day (or the next day)', () => {
+  const logs = [
+    { log_date: '2026-11-30', flow: 'medium', created_at: '2026-12-10T20:00:00' },   // back-filled → no rose
+    { log_date: '2026-12-09', flow: 'none', created_at: '2026-12-10T08:00:00' },     // next morning → rose
+    { log_date: '2026-12-10', flow: 'none', created_at: '2026-12-10T21:00:00' },     // same day → rose
+  ];
+  const r = rewards(logs, [], '2026-12-10');
+  assert.equal(r.roses, 2); assert.equal(r.streak, 2); assert.equal(r.loggedToday, true);
+});

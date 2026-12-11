@@ -42,8 +42,9 @@ class LocalStore {
   async deleteSymptom(id) { this.db.symptoms = this.db.symptoms.filter((s) => s.id !== id); this.save(); }
   async getLogs() { return [...this.db.logs].sort((a, b) => a.log_date.localeCompare(b.log_date)); }
   async saveLog(l) {
+    const prev = this.db.logs.find((x) => x.log_date === l.log_date);
     this.db.logs = this.db.logs.filter((x) => x.log_date !== l.log_date);
-    this.db.logs.push({ ...l, user_id: 'local' }); this.save();
+    this.db.logs.push({ ...l, user_id: 'local', created_at: prev?.created_at || l.created_at || new Date().toISOString() }); this.save();
   }
   async deleteLog(date) { this.db.logs = this.db.logs.filter((x) => x.log_date !== date); this.save(); }
   async listMeds() { return this.db.meds; }

@@ -45,9 +45,12 @@ create table if not exists public.daily_logs (
   exercise_min   int,
   meds_taken     jsonb not null default '[]'::jsonb,  -- [ "<medication id>", ... ]
   notes          text,
+  created_at     timestamptz not null default now(),   -- when the day was first logged (rewards use this)
   updated_at     timestamptz not null default now(),
   primary key (user_id, log_date)
 );
+-- Added after launch: safe to run on an existing database.
+alter table public.daily_logs add column if not exists created_at timestamptz not null default now();
 
 create table if not exists public.medications (
   id          uuid primary key default gen_random_uuid(),

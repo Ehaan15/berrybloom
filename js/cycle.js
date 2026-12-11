@@ -275,8 +275,26 @@ export function weekRecap(logs, today = todayStr()) {
  * A day counts if she logged OR journaled. Missing a day only resets the
  * streak; nothing collected is ever lost.
  */
+// A day only earns a rose if it was logged ON that day (or the next day, in
+// case she forgets at night). Filling in older days — like the period days
+// entered on the setup screen — saves the data but earns nothing.
+// Rows without a timestamp (very old local data) still count.
+export const localDateOf = (ts) => {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+export function loggedOnTime(date, ts) {
+  if (!ts) return true;
+  const lag = diffDays(date, localDateOf(ts));
+  return lag >= 0 && lag <= 1;
+}
+
 export function rewards(logs, periods, today = todayStr(), journal = []) {
-  const dates = [...new Set([...logs.map((l) => l.log_date), ...journal.map((j) => j.entry_date)])].filter((d) => d <= today).sort();
+  const onTime = [
+    ...logs.filter((l) => loggedOnTime(l.log_date, l.created_at || l.updated_at)).map((l) => l.log_date),
+    ...journal.filter((j) => loggedOnTime(j.entry_date, j.created_at)).map((j) => j.entry_date),
+  ];
+  const dates = [...new Set(onTime)].filter((d) => d <= today).sort();
   let teddies = 0, run = 0, best = 0, prev = null;
   for (const d of dates) {
     run = prev && diffDays(prev, d) === 1 ? run + 1 : 1;
