@@ -16,4 +16,4 @@ export const SUPABASE_ANON_KEY = 'sb_publishable_R-t2xcxdWQySPaDG26K57w_seRmKpPi
 // Invite-only: hides "Create account" so people need an emailed invite.
 // The real lock is in Supabase (Authentication → turn OFF "Allow new users
 // to sign up"); this setting just keeps the app's screens in step with it.
-export const INVITE_ONLY = true;
+export const INVITE_ONLY = false;
