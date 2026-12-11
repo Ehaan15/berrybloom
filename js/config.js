@@ -10,8 +10,8 @@
 // Leave both empty to run in "this device only" mode: data is saved in
 // the browser on this phone and nothing is sent anywhere.
 // ---------------------------------------------------------------------
-export const SUPABASE_URL = '';
-export const SUPABASE_ANON_KEY = '';
+export const SUPABASE_URL = 'https://mgwpgkefgyzaehwwesvy.supabase.co';
+export const SUPABASE_ANON_KEY = 'sb_publishable_R-t2xcxdWQySPaDG26K57w_seRmKpPi'; // publishable key: safe to be public
 
 // Invite-only: hides "Create account" so people need an emailed invite.
 // The real lock is in Supabase (Authentication → turn OFF "Allow new users
